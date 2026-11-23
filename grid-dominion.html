@@ -17,6 +17,18 @@
   #log { top: 12px; left: 50%; transform: translateX(-50%); text-align: center; color: #fff; }
   #log div { transition: opacity .6s; }
   #help { bottom: 62px; left: 50%; transform: translateX(-50%); opacity: .75; white-space: nowrap; font-size: 11px; }
+  #tc { position: fixed; right: 10px; bottom: 64px; display: none; grid-template-columns: repeat(2, 62px); gap: 8px; z-index: 3; }
+  #tc button { height: 50px; font: 600 12px ui-monospace, Menlo, Consolas, monospace; color: #c9f4ee; background: rgba(8,30,34,.6);
+    border: 1px solid #2c8f99; border-radius: 10px; touch-action: none; }
+  #tc button.on { background: rgba(31,182,201,.45); }
+  #tc .fire { grid-column: span 2; height: 62px; border-color: #ffd76a; color: #ffd76a; }
+  body.touch #tc { display: grid; }
+  body.touch #help { display: none; }
+  body.touch { font-size: 11px; }
+  body.touch .meter { width: 80px; }
+  body.touch #bar button { padding: 9px 8px; white-space: nowrap; }
+  body.touch.mapmode .drv, body.touch:not(.mapmode) .mp { display: none; }
+  #gl, #map { touch-action: none; }
   #bar { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; }
   #bar button { font: inherit; color: #c9f4ee; background: rgba(8,30,34,.8); border: 1px solid #2c8f99; border-radius: 6px;
     padding: 7px 12px; cursor: pointer; }
@@ -44,6 +56,13 @@
 <div id="tl" class="hud"></div><div id="tr" class="hud"></div><div id="log" class="hud"></div>
 <div id="help" class="hud"></div>
 <div id="bar"></div>
+<div id="tc">
+  <button data-a="hop" class="drv">HOP</button><button data-a="hq">HOST</button>
+  <button data-k="Space" class="drv">UP</button><button data-k="KeyC" class="drv">DOWN</button>
+  <button data-a="all" class="mp">ALL</button><button data-a="drive" class="mp">DRIVE</button>
+  <button data-a="map">MAP</button><button data-a="pause">PAUSE</button>
+  <button data-k="KeyF" class="fire drv">FIRE</button>
+</div>
 <div id="ov"><div class="box" id="ovbox"></div></div>
 <script src="vendor/three.min.js"></script>
 <script>
@@ -380,12 +399,12 @@ function updateUnit(u, dt) {
 }
 function playerDrive(u, dt) {
   const d = u.def;
-  const turn = (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0);
+  const turn = (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0) + tch.turn;
   aimYaw += turn * 1.9 * dt;
   aimPitch = clamp(aimPitch + ((keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0)) * dt, u.type === 'hq' ? -1.1 : -0.75, u.type === 'hq' ? 0.25 : 0.6);
   u.yaw = aimYaw;
   if (d.speed) {
-    const mv = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 0.6 : 0), sp = d.speed * 1.2;
+    const mv = clamp((keys.KeyW ? 1 : 0) - (keys.KeyS ? 0.6 : 0) + tch.mv, -0.6, 1), sp = d.speed * 1.2;
     u.x += Math.sin(u.yaw) * mv * sp * dt; u.z += Math.cos(u.yaw) * mv * sp * dt;
     if (u.type === 'gunship') u.y = clamp(u.y + ((keys.Space ? 1 : 0) - (keys.KeyC || keys.ShiftLeft ? 1 : 0)) * 34 * dt, 10, 95);
     u.x = clamp(u.x, 6, WS - 6); u.z = clamp(u.z, 6, WS - 6); collide(u);
@@ -507,6 +526,7 @@ function hqJump(x, z) {
 function mapRect() {
   const dpr = mapCv.width / innerWidth;
   if (mode === 'map') { const size = Math.min(innerWidth, innerHeight - 150) * 0.94; return { x: (innerWidth - size) / 2, y: (innerHeight - 90 - size) / 2 + 16, size, dpr }; }
+  if (document.body.classList.contains('touch')) { const size = Math.min(120, innerHeight * 0.3); return { x: 14, y: 62, size, dpr }; }
   const size = Math.min(210, innerWidth * 0.26); return { x: 14, y: innerHeight - size - 14, size, dpr };
 }
 const w2m = (R, x, z) => [R.x + x / WS * R.size, R.y + (1 - z / WS) * R.size];
@@ -534,6 +554,8 @@ function drawMap() {
       if (u.order && mode === 'map') { const [ox, oy] = w2m(R, u.order.x, u.order.z); c.strokeStyle = 'rgba(255,255,255,.3)'; c.beginPath(); c.moveTo(x, y); c.lineTo(ox, oy); c.stroke(); } }
     if (u === ctrl) { c.strokeStyle = '#ffe36a'; c.lineWidth = 2; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.sin(aimYaw) * 16 * k, y - Math.cos(aimYaw) * 16 * k); c.stroke(); c.beginPath(); c.arc(x, y, 7 * k + 1, 0, TAU); c.stroke(); }
   }
+  if (tch.stick && mode === 'drive') { const t = tch.stick; c.strokeStyle = 'rgba(201,244,238,.5)'; c.lineWidth = 2; c.beginPath(); c.arc(t.x0, t.y0, 46, 0, TAU); c.stroke();
+    c.fillStyle = 'rgba(201,244,238,.35)'; c.beginPath(); c.arc(t.x0 + clamp(t.x - t.x0, -46, 46), t.y0 + clamp(t.y - t.y0, -46, 46), 20, 0, TAU); c.fill(); }
   if (drag && drag.box) { c.strokeStyle = '#fff'; c.lineWidth = 1; c.strokeRect(drag.x0, drag.y0, drag.x1 - drag.x0, drag.y1 - drag.y0); }
 }
 function unitAtMap(mx, my) {
@@ -548,6 +570,56 @@ function orderTo(x, z) {
   const movers = list.filter(u => u.def.speed);
   movers.forEach((u, i) => { const a = i * 2.4, rr = i ? 14 + 7 * Math.sqrt(i) * 2 : 0; u.order = clearPoint(x + Math.sin(a) * rr, z + Math.cos(a) * rr); });
   if (movers.length) boom(x, 2, z, 8, COL[1]);
+}
+// ---------- touch ----------
+const tch = { mv: 0, turn: 0, stick: null, look: null };
+addEventListener('touchstart', () => { document.body.classList.add('touch'); audioInit(); }, { passive: true });
+const glc = $('gl');
+glc.addEventListener('touchstart', e => {
+  e.preventDefault(); if (state !== 'play' || mode !== 'drive') return;
+  for (const t of e.changedTouches) {
+    if (t.clientX < innerWidth * 0.45 && !tch.stick) tch.stick = { id: t.identifier, x0: t.clientX, y0: t.clientY, x: t.clientX, y: t.clientY };
+    else if (!tch.look) tch.look = { id: t.identifier, x: t.clientX, y: t.clientY };
+  }
+}, { passive: false });
+glc.addEventListener('touchmove', e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (tch.stick && t.identifier === tch.stick.id) { const k = tch.stick; k.x = t.clientX; k.y = t.clientY; tch.turn = -clamp((k.x - k.x0) / 46, -1, 1); tch.mv = -clamp((k.y - k.y0) / 46, -1, 1); if (Math.abs(tch.mv) < 0.2) tch.mv = 0; if (Math.abs(tch.turn) < 0.2) tch.turn = 0; }
+    else if (tch.look && t.identifier === tch.look.id) { const k = tch.look, hqv = ctrl && ctrl.type === 'hq';
+      aimYaw -= (t.clientX - k.x) * 0.006; aimPitch = clamp(aimPitch - (t.clientY - k.y) * 0.004, hqv ? -1.1 : -0.75, hqv ? 0.25 : 0.6); k.x = t.clientX; k.y = t.clientY; }
+  }
+}, { passive: false });
+const tEnd = e => { for (const t of e.changedTouches) { if (tch.stick && t.identifier === tch.stick.id) { tch.stick = null; tch.mv = tch.turn = 0; } if (tch.look && t.identifier === tch.look.id) tch.look = null; } };
+glc.addEventListener('touchend', tEnd); glc.addEventListener('touchcancel', tEnd);
+// map: tap a unit to select it (tap more to add), drag a box, tap ground to send the selection there
+mapCv.addEventListener('touchstart', e => { e.preventDefault(); if (state !== 'play') return; const t = e.changedTouches[0]; drag = { x0: t.clientX, y0: t.clientY, x1: t.clientX, y1: t.clientY, box: false, touch: true }; }, { passive: false });
+mapCv.addEventListener('touchmove', e => { e.preventDefault(); if (!drag) return; const t = e.changedTouches[0]; drag.x1 = t.clientX; drag.y1 = t.clientY; if (Math.hypot(drag.x1 - drag.x0, drag.y1 - drag.y0) > 10) drag.box = true; }, { passive: false });
+mapCv.addEventListener('touchend', e => {
+  e.preventDefault(); if (!drag) return; const R = mapRect(), d = drag; drag = null;
+  if (d.box) { sel.clear(); const xa = Math.min(d.x0, d.x1), xb = Math.max(d.x0, d.x1), ya = Math.min(d.y0, d.y1), yb = Math.max(d.y0, d.y1);
+    for (const u of units) { if (u.dead || u.fac !== 1 || u.type === 'hq') continue; const [x, y] = w2m(R, u.x, u.z); if (x > xa && x < xb && y > ya && y < yb) sel.add(u); } return; }
+  const u = unitAtMap(d.x0, d.y0);
+  if (u) { if (sel.has(u)) sel.delete(u); else sel.add(u); }
+  else if (sel.size) { const [x, z] = m2w(R, d.x0, d.y0); orderTo(x, z); }
+}, { passive: false });
+document.querySelectorAll('#tc button').forEach(b => {
+  const dn = e => { e.preventDefault(); audioInit(); b.classList.add('on'); if (b.dataset.k) keys[b.dataset.k] = 1; else tAction(b.dataset.a); };
+  const up = e => { e.preventDefault(); b.classList.remove('on'); if (b.dataset.k) keys[b.dataset.k] = 0; };
+  b.addEventListener('pointerdown', dn); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('pointerleave', up);
+});
+function tAction(a) {
+  if (state !== 'play') return;
+  if (a === 'map') setMode(mode === 'map' ? 'drive' : 'map');
+  else if (a === 'pause') paused = !paused;
+  else if (a === 'hq') { takeControl(hq[1]); setMode('drive'); }
+  else if (a === 'hop') hopNearest();
+  else if (a === 'all') { sel.clear(); for (const u of units) if (u.fac === 1 && !u.dead && u.def.speed) sel.add(u); }
+  else if (a === 'drive') { if (sel.size === 1) { takeControl([...sel][0]); setMode('drive'); } else say('Select exactly one unit to drive'); }
+}
+function hopNearest() {
+  let best = null, bd = 1e9; for (const u of units) { if (u.dead || u.fac !== 1 || u === ctrl) continue; const d = Math.hypot(u.x - ctrl.x, u.z - ctrl.z), a = Math.abs(angDiff(aimYaw, Math.atan2(u.x - ctrl.x, u.z - ctrl.z))); const sc = d * (1 + a * 2); if (sc < bd) { bd = sc; best = u; } }
+  if (best) takeControl(best);
 }
 mapCv.addEventListener('contextmenu', e => e.preventDefault());
 mapCv.addEventListener('mousedown', e => {
@@ -628,7 +700,7 @@ showOverlay('<h1>GRID DOMINION</h1><h2>SECTOR WARFARE · COMMAND AND DRIVE</h2>'
   '• Win by destroying the enemy Host Station. Lose yours and it is over.<br><br>' +
   '<kbd>1-4</kbd> build · <kbd>TAB</kbd> command map · <kbd>W A S D</kbd> + mouse drive · <kbd>click</kbd>/<kbd>F</kbd> fire<br>' +
   '<kbd>E</kbd> hop into nearest unit · <kbd>H</kbd> back to Host Station · <kbd>P</kbd> pause · <kbd>N</kbd> mute' +
-  '<div class="go">Click or press ENTER to deploy</div>');
+  '<br><i>On a phone: hold it sideways. Left thumb drives, right thumb aims, buttons on the right do the rest.</i><div class="go">Click, tap or press ENTER to deploy</div>');
 
 // ---------- loop ----------
 function step(dt) { if (state === 'play' && !paused) update(dt); else if (state !== 'play') { T += dt; if (state === 'title') { aimYaw += dt * 0.1; } } }
