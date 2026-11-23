@@ -529,14 +529,14 @@ function mapRect() {
   if (document.body.classList.contains('touch')) { const size = Math.min(120, innerHeight * 0.3); return { x: 14, y: 62, size, dpr }; }
   const size = Math.min(210, innerWidth * 0.26); return { x: 14, y: innerHeight - size - 14, size, dpr };
 }
-const w2m = (R, x, z) => [R.x + x / WS * R.size, R.y + (1 - z / WS) * R.size];
-const m2w = (R, mx, my) => [(mx - R.x) / R.size * WS, (1 - (my - R.y) / R.size) * WS];
+const w2m = (R, x, z) => [R.x + (1 - x / WS) * R.size, R.y + (1 - z / WS) * R.size];
+const m2w = (R, mx, my) => [(1 - (mx - R.x) / R.size) * WS, (1 - (my - R.y) / R.size) * WS];
 function drawMap() {
   const R = mapRect(), c = m2; c.setTransform(R.dpr, 0, 0, R.dpr, 0, 0); c.clearRect(0, 0, innerWidth, innerHeight);
   if (mode === 'map') { c.fillStyle = 'rgba(3,10,12,.72)'; c.fillRect(0, 0, innerWidth, innerHeight); }
   const cs = R.size / G;
   for (const s of sectors) {
-    const [x, y] = w2m(R, s.i * SS, (s.j + 1) * SS);
+    const [x, y] = w2m(R, (s.i + 1) * SS, (s.j + 1) * SS);
     c.fillStyle = s.owner === 1 ? '#0f5661' : s.owner === 2 ? '#6b2717' : '#3a403a'; c.globalAlpha = (mode === 'map' ? 0.95 : 0.8) * (0.55 + 0.45 * clamp(s.hp, 0, 100) / 100);
     c.fillRect(x + 0.5, y + 0.5, cs - 1, cs - 1); c.globalAlpha = 1;
     if (s.station) { c.fillStyle = CSS[s.owner]; c.beginPath(); c.arc(x + cs / 2, y + cs / 2, cs * 0.2, 0, TAU); c.fill(); c.fillStyle = '#ffe36a'; c.font = '600 ' + cs * 0.3 + 'px sans-serif'; c.textAlign = 'center'; c.fillText('⚡', x + cs / 2, y + cs * 0.61); }
@@ -552,7 +552,7 @@ function drawMap() {
     else { c.beginPath(); c.arc(x, y, (u.type === 'tank' ? 4.2 : 3) * k, 0, TAU); c.fill(); }
     if (sel.has(u)) { c.strokeStyle = '#fff'; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, 8 * k + 2, 0, TAU); c.stroke();
       if (u.order && mode === 'map') { const [ox, oy] = w2m(R, u.order.x, u.order.z); c.strokeStyle = 'rgba(255,255,255,.3)'; c.beginPath(); c.moveTo(x, y); c.lineTo(ox, oy); c.stroke(); } }
-    if (u === ctrl) { c.strokeStyle = '#ffe36a'; c.lineWidth = 2; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.sin(aimYaw) * 16 * k, y - Math.cos(aimYaw) * 16 * k); c.stroke(); c.beginPath(); c.arc(x, y, 7 * k + 1, 0, TAU); c.stroke(); }
+    if (u === ctrl) { c.strokeStyle = '#ffe36a'; c.lineWidth = 2; c.beginPath(); c.moveTo(x, y); c.lineTo(x - Math.sin(aimYaw) * 16 * k, y - Math.cos(aimYaw) * 16 * k); c.stroke(); c.beginPath(); c.arc(x, y, 7 * k + 1, 0, TAU); c.stroke(); }
   }
   if (tch.stick && mode === 'drive') { const t = tch.stick; c.strokeStyle = 'rgba(201,244,238,.5)'; c.lineWidth = 2; c.beginPath(); c.arc(t.x0, t.y0, 46, 0, TAU); c.stroke();
     c.fillStyle = 'rgba(201,244,238,.35)'; c.beginPath(); c.arc(t.x0 + clamp(t.x - t.x0, -46, 46), t.y0 + clamp(t.y - t.y0, -46, 46), 20, 0, TAU); c.fill(); }
