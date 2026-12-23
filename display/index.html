@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="referrer" content="no-referrer">
+<title>My day</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <div id="clock"></div>
+      <div id="weekday"></div>
+      <div id="date"></div>
+    </div>
+    <div id="next" hidden><div id="next-when"></div><div id="next-title"></div></div>
+    <div id="signin" hidden><button id="signin-button">Sign in to Microsoft</button></div>
+    <p id="status" role="status"></p>
+  </header>
+  <div class="col"><h1>Calendar</h1><div id="agenda" class="fit"></div></div>
+  <div class="col"><h1>Reminders</h1><div id="reminders" class="fit"></div></div>
+</main>
+<script src="config.js"></script>
+<script src="vendor/msal-browser.min.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
