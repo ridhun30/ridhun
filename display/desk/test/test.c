@@ -8,6 +8,8 @@
 #include "../firmware/main/ui.h"
 
 static model_t m;
+static prayers_t pr;
+static const char *TABLE = "pray1\n20809\n310\t394\t712\t893\t1028\t1118\n310\t394\t712\t893\t1029\t1119\n311\t395\t713\t894\t1030\t1120\n";
 static uint16_t fb[800 * 480], buf[800 * 480];
 static uint32_t ms;
 static uint32_t tick(void) { return ms; }
@@ -64,6 +66,9 @@ static void sample(void) {
         d + 2 * DAY + 36000, d + 2 * DAY + 39600, d - DAY, d);
 }
 
+static void day_at(int64_t t) { model_prayers(&m, t, &pr); ui_show_day(&m.day, &pr, t); }
+static void idle_at(int64_t t, int64_t notice) { model_prayers(&m, t, &pr); ui_show_idle(&pr, t, notice); }
+
 int main(int argc, char **argv) {
     assert(model_crc32((const uint8_t *)"123456789", 9) == 0xCBF43926);
     sample();
@@ -101,6 +106,20 @@ int main(int argc, char **argv) {
     assert(NOTICE(NOW + 300, NOW, 81004) && send(text, 200, 81005) && !m.notice_start && m.has_data);
     assert(blank(81006) && !NOTICE(NOW, NOW, 81007) && !NOTICE(NOW + 9999, NOW, 81007) && !m.notice_start);
 
+    // Prayer times and the clock go on through a lock and without the PC; the names do not
+    assert(send(TABLE, 50, 90000) && word(MSG_ALIVE, NOW, 90000) && send(text, 200, 90000) && m.has_data);
+    assert(blank(90001) && !holds("Budget") && model_prayers(&m, NOW, &pr) && pr.count == 18 && model_now(&m, 100000) == NOW + 10);
+    assert(send(text, 200, 91000)); model_tick(&m, 96000);
+    assert(!m.has_data && !holds("Budget") && model_prayers(&m, NOW, &pr));
+    assert(pr.items[7].at == 20810 * DAY + 394 * 60 && pr.items[7].kind == 's');
+    assert(model_prayers(&m, NOW + DAY, &pr) && pr.count == 12 && !model_prayers(&m, NOW + 2 * DAY, &pr) && !model_prayers(&m, 0, &pr));
+    assert(!send("pray1\n20809\n310\t394\n", 50, 97000) && !send("pray1\n20809\n9\t8\t7\t6\t5\t4\n", 50, 97000));
+    assert(model_prayers(&m, NOW, &pr) && !m.has_data);                         // a bad table changes nothing
+    uint32_t w = 90000;                                                         // 60 days alone, past the counter's wrap
+    for (int k = 0; k < 60 * 24 * 4; k++) { w += 900000; model_tick(&m, w); }
+    assert(model_now(&m, w) == NOW + 60 * DAY);
+    model_init(&m); assert(!model_prayers(&m, model_now(&m, 5), &pr));
+
     // The millisecond counter wraps after 49 days
     assert(word(MSG_ALIVE, NOW, 0xFFFFFF00u) && send(text, 200, 0xFFFFFF00u));
     model_tick(&m, 0x100); assert(m.has_data);
@@ -126,12 +145,13 @@ int main(int argc, char **argv) {
         model_message(&m, b, k, i * 3);
         if (i % 50 == 0) {                       // and a well-formed envelope with rubbish inside
             char t[300] = "desk1\n"; int l = 6 + rand() % 290;
-            for (int j = 6; j < l; j++) t[j] = "ERUCN\t\n0a-9\xD8"[rand() % 12];
+            for (int j = 6; j < l; j++) t[j] = "ERUCNr\t\n0a-9\xD8"[rand() % 13];
             t[l] = 0; send(t, 100, i * 3);
         }
     }
 
     // Screens
+    model_init(&m); assert(send(TABLE, 100, 1));
     lv_init(); lv_tick_set_cb(tick);
     lv_display_t *disp = lv_display_create(800, 480);
     lv_display_set_flush_cb(disp, flush);
@@ -139,33 +159,54 @@ int main(int argc, char **argv) {
     ui_init();
     ui_show_pairing(NULL); shot("screen-pair.ppm");
     ui_show_pairing("482 915"); shot("screen-code.ppm");
-    model_init(&m);
     if (argc > 1) {                              // what the PC program really sends
         FILE *f = fopen(argv[1], "rb"); assert(f);
         text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
         assert(send(text, 180, 1) && m.has_data);
         printf("PC payload: %d events, %d reminders of %d\n", m.day.event_count, m.day.reminder_count, m.day.reminder_total);
-        ui_show_day(&m.day, m.day.updated); shot("screen-pc.ppm");
+        day_at(m.day.updated); shot("screen-pc.ppm");
     }
     sample(); assert(send(text, 180, 1));
-    ui_show_day(&m.day, NOW); shot("screen-day.ppm");
-    ui_show_day(&m.day, NOW + 55 * 60); shot("screen-now.ppm");
-    ui_show_day(&m.day, NOW + 9 * 3600); shot("screen-evening.ppm");
+    day_at(NOW); shot("screen-day.ppm");
+    day_at(NOW + 55 * 60); shot("screen-now.ppm");
+    day_at(NOW + 9 * 3600); shot("screen-evening.ppm");
+    long long mid = 20810 * DAY;
+    static const int AT[] = {60, 5 * 60 + 30, 12 * 60, 15 * 60, 17 * 60 + 9, 23 * 60};
+    for (int i = 0; i < 6; i++) { char n[32]; day_at(mid + AT[i] * 60); snprintf(n, sizeof n, "screen-p%d.ppm", i); shot(n); }
+    // The last 15 minutes of Asr (it ends at 17:09): pulses at 15:00 and 5:00 left, and at no other time
+    m.day.event_count = 0;
+    int64_t end = mid + (17 * 60 + 9) * 60; int beats = 0;
+    for (int64_t t = end - 3600; t < end; t++) {
+        if (t % 60 == 0) day_at(t);
+        int64_t l = end - t;
+        bool p = ui_pulse(t, (uint32_t)(t - end + 3600) * 1000);
+        assert(p == ((l <= 900 && l > 880) || (l <= 300 && l > 280)));
+        beats += p;
+    }
+    assert(beats == 40);
+    day_at(end - 895); ui_pulse(end - 895, 0); shot("screen-e0.ppm");
+    ui_pulse(end - 894, 1000); shot("screen-e1.ppm");
+    ui_pulse(end - 800, 2000);
     strcpy(m.day.note, "Outlook is closed"); m.day.event_count = m.day.reminder_count = m.day.reminder_total = 0;
-    ui_show_day(&m.day, NOW); shot("screen-empty.ppm");
+    day_at(NOW); shot("screen-empty.ppm");
+    idle_at(NOW, 0); shot("screen-idle.ppm");
+    idle_at(NOW + 5 * 3600, 0); shot("screen-idle2.ppm");
+    idle_at(NOW + 20 * 60 + 5, NOW + 25 * 60); shot("screen-idle3.ppm");
     ui_show_notice(NOW + 25 * 60, NOW + 20 * 60 + 5); shot("screen-notice.ppm");
     // The heads-up: from 5:00 to 4:41 before the meeting, never at other times
     sample(); assert(send(text, 180, 1));
+    int rows = m.table_rows; m.table_rows = 0;   // meetings only
     int64_t start = m.day.events[0].start;
     int on = 0;
     for (int64_t t = start - 900; t < start + 900; t++) {
-        if (t % 60 == 0 || t == start - 900) ui_show_day(&m.day, t);
+        if (t % 60 == 0 || t == start - 900) day_at(t);
         bool p = ui_pulse(t, (uint32_t)(t - start + 900) * 1000);
         assert(p == (start - t <= 300 && start - t > 280));
         on += p;
     }
     assert(on == 20);
-    ui_show_day(&m.day, start - 299); ui_pulse(start - 299, 5000); shot("screen-pulse0.ppm");
+    m.table_rows = rows;
+    day_at(start - 299); ui_pulse(start - 299, 5000); shot("screen-pulse0.ppm");
     uint16_t dark = fb[150 * 800 + 5];
     ui_pulse(start - 298, 6000); shot("screen-pulse1.ppm");
     assert(fb[150 * 800 + 5] > dark);

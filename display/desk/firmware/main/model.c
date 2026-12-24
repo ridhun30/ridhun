@@ -16,10 +16,12 @@ uint32_t model_crc32(const uint8_t *p, size_t n) {
 void model_init(model_t *m) { wipe(m, sizeof *m); }
 
 void model_wipe(model_t *m) {
-    uint32_t rev = m->revision, heard = m->last_heard_ms;
-    wipe(m, sizeof *m);
-    m->revision = rev + 1;
-    m->last_heard_ms = heard;
+    wipe(&m->day, sizeof m->day);
+    wipe(m->rx, sizeof m->rx);
+    m->rx_len = m->rx_expected = 0;
+    m->has_data = m->receiving = false;
+    m->notice_start = 0;
+    m->revision++;
 }
 
 // Copies at most size-1 bytes and never leaves half a UTF-8 character at the end
@@ -64,6 +66,42 @@ static bool parse(day_t *d, char *text) {
         }
     }
     if (d->reminder_total < d->reminder_count) d->reminder_total = d->reminder_count;
+    return true;
+}
+
+// "pray1", the first day, then one line of six times per day
+static bool parse_table(model_t *m, char *text) {
+    static uint16_t t[PRAYER_DAYS][6];
+    char *save = NULL, *line = strtok_r(text, "\n", &save);
+    if (!line || strcmp(line, "pray1") || !(line = strtok_r(NULL, "\n", &save))) return false;
+    int64_t first = strtoll(line, NULL, 10);
+    int rows = 0;
+    while (rows < PRAYER_DAYS && (line = strtok_r(NULL, "\n", &save))) {
+        char *f[6];
+        if (split(line, f, 6) != 6) return false;
+        for (int i = 0; i < 6; i++) {
+            int v = atoi(f[i]);
+            if (v < 1 || v > 1439 || (i && v <= t[rows][i - 1])) return false;
+            t[rows][i] = v;
+        }
+        rows++;
+    }
+    if (!rows || first < 1) return false;
+    memcpy(m->table, t, sizeof t);
+    m->table_day = first;
+    m->table_rows = rows;
+    return true;
+}
+
+bool model_prayers(const model_t *m, int64_t now, prayers_t *out) {
+    out->count = 0;
+    int64_t today = now / 86400;
+    if (!now || today < m->table_day || today >= m->table_day + m->table_rows) return false;
+    for (int64_t d = today - 1; d <= today + 1; d++) {
+        if (d < m->table_day || d >= m->table_day + m->table_rows) continue;
+        for (int i = 0; i < 6; i++)
+            out->items[out->count++] = (prayer_t){d * 86400 + m->table[d - m->table_day][i] * 60, "fsdami"[i]};
+    }
     return true;
 }
 
@@ -112,9 +150,12 @@ bool model_message(model_t *m, const uint8_t *p, size_t n, uint32_t now_ms) {
                     model_crc32(m->rx, m->rx_len) == rd32(p + 1);
         if (good) {
             m->rx[m->rx_len] = 0;
-            wipe(&m->day, sizeof m->day);
-            good = m->has_data = parse(&m->day, (char *)m->rx);
-            m->notice_start = 0;
+            if (m->rx[0] == 'p') good = parse_table(m, (char *)m->rx);
+            else {
+                wipe(&m->day, sizeof m->day);
+                good = m->has_data = parse(&m->day, (char *)m->rx);
+                m->notice_start = 0;
+            }
             m->revision++;
         }
         drop_rx(m);
@@ -130,6 +171,8 @@ bool model_message(model_t *m, const uint8_t *p, size_t n, uint32_t now_ms) {
 
 void model_tick(model_t *m, uint32_t now_ms) {
     if ((m->has_data || m->receiving || m->notice_start) && now_ms - m->last_heard_ms >= ALIVE_TIMEOUT_MS) model_wipe(m);
+    // Move the clock's base along, so the millisecond counter may wrap (every 49 days) without the PC
+    while (m->clock_base && now_ms - m->clock_ms >= 3600000) { m->clock_base += 3600; m->clock_ms += 3600000; }
 }
 
 int64_t model_now(const model_t *m, uint32_t now_ms) {

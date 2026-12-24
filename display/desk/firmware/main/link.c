@@ -38,7 +38,7 @@ static int inbox(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *c, v
 }
 
 static int status(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *c, void *arg) {
-    uint8_t v = cb.has_data();          // 0 asks the PC to send the day again
+    uint8_t v = cb.state();             // a missing bit asks the PC to send that part again
     return os_mbuf_append(c->om, &v, 1) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
 

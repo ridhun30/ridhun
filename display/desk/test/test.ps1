@@ -1,5 +1,5 @@
 # Tests the PC program without Outlook or Bluetooth. Usage: pwsh test.ps1 <payload-file>
-param([string]$Out)
+param([string]$Out, [string]$Prayers)   # $Prayers: write a year of times here, to compare elsewhere
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../pc/desk-display.ps1"
 function Check($ok, $what) { if (-not $ok) { throw "FAILED: $what" } }
@@ -43,11 +43,31 @@ Check (($parts | Measure-Object Length -Maximum).Maximum -le 20) 'chunk size'
 $joined = @($parts | Select-Object -Skip 1 | Select-Object -SkipLast 1 | ForEach-Object { $_[1..($_.Length - 1)] })
 Check ([Convert]::ToBase64String([byte[]]$joined) -eq [Convert]::ToBase64String($p)) 'chunks join up again'
 
+# Prayer times
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$table = ConvertTo-PrayerTable 'Riyadh' ([datetime]'2026-12-23') 3
+"prayer table: $($table.Length) bytes in $($clock.ElapsedMilliseconds) ms"
+$rows = [Text.Encoding]::UTF8.GetString($table) -split "`n"
+Check ($rows[0] -eq 'pray1' -and $rows[1] -eq '20809' -and $rows.Count -eq 51) 'prayer table'
+if ($Out) { [IO.File]::WriteAllBytes("$Out.prayers", $table) }
+# Riyadh, 24 December 2026, worked out separately with the 'adhan' library
+$known = '05:11 06:35 11:53 14:51 17:11 18:41'
+Check (((Get-PrayerDay ([datetime]'2026-12-24') 24.7136 46.6753 3 | ForEach-Object { $_.At.ToString('HH:mm') }) -join ' ') -eq $known) 'known day'
+$isha = { param($d) $p = Get-PrayerDay ([datetime]$d) 24.7136 46.6753 3; ($p[5].At - $p[4].At).TotalMinutes }
+Check ((& $isha '2026-03-01') -eq 120 -and (& $isha '2026-12-24') -eq 90) 'Isha in and outside Ramadan'
+if ($Prayers) {
+    $rows = foreach ($c in 'Riyadh', 'Jeddah', 'Dammam', 'Tabuk', 'Jazan') { for ($i = 0; $i -lt 365; $i += 7) {
+        $d = ([datetime]'2027-01-01').AddDays($i)
+        "$c,$($cities[$c][0]),$($cities[$c][1]),$($d.ToString('yyyy-MM-dd')),$((Get-PrayerDay $d $cities[$c][0] $cities[$c][1] 3 | ForEach-Object { [int]($_.At - $d).TotalMinutes }) -join ',')" } }
+    [IO.File]::WriteAllLines($Prayers, [string[]]$rows)
+}
+
 # The lock, step by step, with a pretend display
 $script:lock = $false; $script:sent = New-Object System.Collections.ArrayList; $script:has = $false; $script:lockAfter = -1
 function Test-Locked { if ($script:lockAfter -ge 0 -and $script:sent.Count -ge $script:lockAfter) { $script:lock = $true }; $script:lock }
 function Send-Bytes($link, [byte[]]$b) { [void]$script:sent.Add($b[0]); if ($b[0] -eq 5) { $script:has = $true }; if ($b[0] -eq 2) { $script:has = $false } }
-function Test-DisplayHasDay($link) { $script:has }
+function Get-DisplayState($link) { [int]$script:has + 2 * [int]$script:hasTable }
+$script:hasTable = $true
 function Write-Status { }
 $link = @{ Session = @{ MaxPduSize = 247 } }
 $shared = @{ Version = 1; Day = $day; ReadNow = $false; Locked = $false }
@@ -78,6 +98,9 @@ $sent.Clear(); $script:lock = $false; $state.Beat.Restart(); Step-Display $link 
 Check ($sent.Count -eq 0 -and $shared.ReadNow) 'after unlocking: wait for a fresh read'
 $shared.Day = $day; $shared.Version = 2; Step-Display $link $shared $state
 Check ($sent[-1] -eq 5) 'day back after unlocking'
+$City = 'Riyadh'; $script:hasTable = $false; Start-Sleep -Milliseconds 1010; $sent.Clear(); Step-Display $link $shared $state
+Check ($sent[0] -eq 1 -and $sent[1] -eq 3 -and $sent[-1] -eq 5) 'prayer table sent when missing'
+$script:hasTable = $true; $City = ''
 $script:has = $false; Start-Sleep -Milliseconds 1010; $sent.Clear(); Step-Display $link $shared $state
 Check ($sent[0] -eq 1 -and $sent[-1] -eq 5) 'sent again when the display lost it'
 $shared.Version = 3; $sent.Clear(); $script:lockAfter = 2; Step-Display $link $shared $state

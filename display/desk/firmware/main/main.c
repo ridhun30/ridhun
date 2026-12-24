@@ -28,7 +28,14 @@ static void give(void) { xSemaphoreGive(lock); }
 static void on_connected(bool on) { if (!on) { take(); model_wipe(model); give(); } }
 static void on_code(uint32_t c, bool on) { take(); code = c; code_on = on; give(); }
 static bool on_message(const uint8_t *p, size_t n) { take(); bool ok = model_message(model, p, n, now_ms()); give(); return ok; }
-static bool on_has_data(void) { take(); bool v = model->has_data; give(); return v; }
+// Bit 0: has the day. Bit 1: has prayer times for at least the next month.
+static uint8_t on_state(void) {
+    take();
+    int64_t today = model_now(model, now_ms()) / 86400;
+    uint8_t v = model->has_data | (today >= model->table_day && today + 30 < model->table_day + model->table_rows) << 1;
+    give();
+    return v;
+}
 
 static uint8_t count_plugs(nvs_handle_t h) {
     uint8_t n = 0;
@@ -56,14 +63,15 @@ void app_main(void) {
     board_init();
     ui_init();
     lv_refr_now(NULL);
-    static const link_callbacks_t callbacks = {on_connected, on_code, on_message, on_has_data};
+    static const link_callbacks_t callbacks = {on_connected, on_code, on_message, on_state};
     link_start(&callbacks, forget);
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
 
-    enum { BLACK, PAIRING, CODE, DAY, NOTICE } shown = BLACK;
+    enum { BLACK, PAIRING, CODE, DAY, NOTICE, IDLE } shown = BLACK;
     uint32_t revision = 0, started = now_ms();
     int64_t minute = -1;
     static day_t day;
+    static prayers_t prayers;
     bool plugs_open = true;
     for (;;) {
         esp_task_wdt_reset();
@@ -77,17 +85,28 @@ void app_main(void) {
         int64_t now = model_now(model, t), notice = model->notice_start;
         bool redraw = has && (shown != DAY || rev != revision || now / 60 != minute);
         if (redraw) day = model->day;
+        bool idle = model_prayers(model, now, &prayers);
         give();
 
         if (has) {
             if (redraw) {
-                ui_show_day(&day, now);
+                ui_show_day(&day, &prayers, now);
                 memset(&day, 0, sizeof day);
                 lv_refr_now(NULL);
                 revision = rev;
                 minute = now / 60;
                 if (shown != DAY) board_light(true);
                 shown = DAY;
+            }
+            ui_pulse(now, t);
+        } else if (idle && !show_code) {
+            if (shown != IDLE || rev != revision || now / 60 != minute) {
+                ui_show_idle(&prayers, now, notice);
+                lv_refr_now(NULL);
+                revision = rev;
+                minute = now / 60;
+                if (shown == BLACK) board_light(true);
+                shown = IDLE;
             }
             ui_pulse(now, t);
         } else if (notice > now) {

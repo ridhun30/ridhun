@@ -12,19 +12,31 @@ chip. Nothing has run on the real board or over real Bluetooth yet.
 | `firmware/` | Runs on the display (ESP-IDF 5.5, LVGL 9.3). |
 | `test/` | Tests that need neither the board nor Outlook. |
 
+## Prayer times
+
+Top right: the current prayer and its time, with the next one below. Start the PC program with
+`-City Riyadh` (or another city from the list in the script). Umm al-Qura method: Fajr 18.5 degrees,
+Isha 90 minutes after Maghrib, 120 in Ramadan. Published times can differ by a minute or two.
+
+In the last 15 minutes of the current prayer it turns orange with "Ends in ... min", and pulses gently
+for 20 seconds at 15 and at 5 minutes left. The end is the next prayer, or sunrise for Fajr.
+
 ## Before a meeting
 
 The meeting band brightens and fades slowly for 20 seconds, starting 5 minutes before the meeting.
-Never for all-day events, and never while the display is dark.
+Never for all-day events, and never by name while the PC is locked.
 
-## When the display goes dark
+## When the PC is locked, off or away
 
+- The clock, the date and the prayer times stay on. Events and reminders go.
 - PC locked: the PC checks about twice a second and tells the display at once.
-- Exception while locked: in the 5 minutes before a meeting it shows "Meeting in 5 min" and the start
+- Link lost, PC asleep or program stopped: they go at the latest 5 seconds after the last signal.
+- In the 5 minutes before a meeting, with the PC locked, it shows "Meeting in 5 min" and the start
   time. No name, no reminders; the PC sends only the two times.
-- Link lost, PC asleep or program stopped: dark at the latest 5 seconds after the last signal.
-- Dark means the light is off and the events are wiped from memory. They are never stored, so
-  unplugging also clears them. After unlocking, the PC reads Outlook afresh and sends again.
+- "Go" means wiped from memory. They are never stored. After unlocking, the PC reads Outlook afresh.
+- The PC leaves 48 days of prayer times on the display and tops them up when under a month is left.
+- After a power cut the display has no time of day, so it stays dark until the PC connects once.
+  The same goes if no city is set, or the 48 days run out: then it is dark whenever the PC is locked.
 - Private items show only as "Private".
 
 ## Pairing

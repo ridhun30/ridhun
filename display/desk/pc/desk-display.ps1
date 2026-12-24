@@ -2,17 +2,18 @@
 Desk Display: sends today's Outlook events, tasks and flagged emails to the display over Bluetooth.
 
 - Reads Outlook only. Changes nothing in it, writes no files, uses no internet.
-- Locking the PC blanks the display at once. While locked it only lights up in the 5 minutes before
-  a meeting, with the time and a countdown: no names and no reminders. If this program stops for any reason,
-  the display blanks itself after 5 seconds.
+- Locking the PC removes your events and reminders from the display at once. The clock and prayer
+  times stay, and in the 5 minutes before a meeting its time, never its name. If this program stops for any reason,
+  the display removes them itself after 5 seconds.
 - Needs Windows PowerShell 5.1 (the one built into Windows), not PowerShell 7.
 
 First pair the display: Windows Settings > Bluetooth > Add device > Desk Display.
 Stop with Ctrl+C or by closing the window.
 
+  -City      your city, for the prayer times, such as Riyadh or Jeddah. Without it none are shown.
   -Preview   show what would be sent, without Bluetooth
 #>
-param([switch]$Preview, [int]$RefreshSeconds = 60)
+param([string]$City = '', [switch]$Preview, [int]$RefreshSeconds = 60)
 $ErrorActionPreference = 'Stop'
 
 # ---- What gets sent ---------------------------------------------------------------------------
@@ -27,6 +28,72 @@ function Format-Title([string]$text, [int]$max = 70) {
 
 # Seconds since 1970 in this PC's local time. Works whatever calendar Windows shows.
 function ConvertTo-Stamp([datetime]$d) { [long][math]::Floor(($d.Ticks - 621355968000000000) / 10000000) }
+
+# ---- Prayer times (Umm al-Qura method, worked out here, no internet) ----
+
+$cities = @{    # latitude, longitude
+    Riyadh = 24.7136, 46.6753; Jeddah = 21.4858, 39.1925; Makkah = 21.4225, 39.8262; Madinah = 24.4672, 39.6024
+    Dammam = 26.4207, 50.0888; Khobar = 26.2172, 50.1971; Dhahran = 26.2361, 50.0393; Jubail = 27.0046, 49.6460
+    Hofuf = 25.3800, 49.5888; Taif = 21.2703, 40.4158; Tabuk = 28.3838, 36.5550; Buraydah = 26.3260, 43.9750
+    Hail = 27.5114, 41.7208; Yanbu = 24.0895, 38.0618; Abha = 18.2465, 42.5117; Jazan = 16.8892, 42.5511; Najran = 17.5656, 44.2289
+}
+
+# Where the sun is at a moment, given in days since noon on 1 January 2000 (UTC)
+function Get-Sun([double]$d) {
+    $rad = [math]::PI / 180
+    $g = (357.529 + 0.98560028 * $d) * $rad
+    $q = 280.459 + 0.98564736 * $d
+    $l = ($q + 1.915 * [math]::Sin($g) + 0.020 * [math]::Sin(2 * $g)) * $rad
+    $e = (23.439 - 0.00000036 * $d) * $rad
+    $ra = [math]::Atan2([math]::Cos($e) * [math]::Sin($l), [math]::Cos($l)) / $rad
+    $eq = ($q - $ra) / 15 % 24
+    if ($eq -gt 12) { $eq -= 24 } elseif ($eq -lt -12) { $eq += 24 }
+    @{ Declination = [math]::Asin([math]::Sin($e) * [math]::Sin($l)); EquationHours = $eq }
+}
+
+# The six times of one day: Kind (f s d a m i) and At, in local time $offset hours ahead of UTC
+function Get-PrayerDay([datetime]$date, [double]$lat, [double]$lon, [double]$offset) {
+    $rad = [math]::PI / 180
+    $phi = $lat * $rad
+    $day0 = ($date.Date - [datetime]'2000-01-01').TotalDays - 0.5 - $offset / 24
+    # Negative numbers need the brackets below: without them PowerShell passes them as text.
+    # Hour of the day when the sun passes a height. $side: -1 morning, 1 afternoon, 0 noon
+    $at = {
+        param([double]$guess, [int]$side, $height)
+        $h = $guess
+        foreach ($k in 1..4) {
+            $sun = Get-Sun ($day0 + $h / 24)
+            $h = 12 + $offset - $lon / 15 - $sun.EquationHours
+            if ($side) {
+                $alt = if ($height -eq 'asr') { [math]::Atan(1 / (1 + [math]::Tan([math]::Abs($phi - $sun.Declination)))) } else { $height * $rad }
+                $cos = ([math]::Sin($alt) - [math]::Sin($phi) * [math]::Sin($sun.Declination)) / ([math]::Cos($phi) * [math]::Cos($sun.Declination))
+                $h += $side * [math]::Acos($cos) / $rad / 15
+            }
+        }
+        $date.Date.AddMinutes([math]::Floor($h * 60 + 0.5))
+    }
+    $maghrib = & $at 18 1 (-0.833)
+    # Isha is 90 minutes after Maghrib, 120 in Ramadan
+    $wait = if ((New-Object Globalization.UmAlQuraCalendar).GetMonth($date) -eq 9) { 120 } else { 90 }
+    [pscustomobject]@{ Kind = 'f'; At = & $at 5 (-1) (-18.5) }
+    [pscustomobject]@{ Kind = 's'; At = & $at 6 (-1) (-0.833) }
+    [pscustomobject]@{ Kind = 'd'; At = & $at 12 0 0 }
+    [pscustomobject]@{ Kind = 'a'; At = & $at 15 1 'asr' }
+    [pscustomobject]@{ Kind = 'm'; At = $maghrib }
+    [pscustomobject]@{ Kind = 'i'; At = $maghrib.AddMinutes($wait) }
+}
+
+# 48 days of times from yesterday on, which the display keeps so it can go on without the PC
+function ConvertTo-PrayerTable([string]$name, [datetime]$today, [double]$offset) {
+    $lat, $lon = $cities[$name]
+    $first = $today.Date.AddDays(-1)
+    $lines = @('pray1', "$([long]((ConvertTo-Stamp $first) / 86400))")
+    foreach ($i in 0..47) {
+        $d = $first.AddDays($i)
+        $lines += (Get-PrayerDay $d $lat $lon $offset | ForEach-Object { [int]($_.At - $d).TotalMinutes }) -join "`t"
+    }
+    [Text.Encoding]::UTF8.GetBytes(($lines -join "`n") + "`n")
+}
 
 # $day: Updated, Events (Start, End, AllDay, Title), Reminders (Due or $null, Mail, Title), Note
 function ConvertTo-Payload($day) {
@@ -225,17 +292,30 @@ function Send-Bytes($link, [byte[]]$bytes) {
     if ("$($r.Status)" -ne 'Success') { throw "The display did not accept a message ($($r.Status))" }
 }
 
-function Test-DisplayHasDay($link) {
+# Bit 0: the display has the day. Bit 1: it has enough prayer times.
+function Get-DisplayState($link) {
     $fresh = [Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached
     $r = Wait-For ($link.Status.ReadValueAsync($fresh)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult])
     if ("$($r.Status)" -ne 'Success') { throw "The display did not answer ($($r.Status))" }
-    [Windows.Storage.Streams.DataReader]::FromBuffer($r.Value).ReadByte() -eq 1
+    [Windows.Storage.Streams.DataReader]::FromBuffer($r.Value).ReadByte()
 }
 
 # ---- Main loop --------------------------------------------------------------------------------
 
 function Write-Status([string]$text) {
     if ($text -ne $script:lastStatus) { Write-Host "$((Get-Date).ToString('HH:mm:ss'))  $text"; $script:lastStatus = $text }
+}
+
+function Get-ChunkSize($link) { [math]::Max(20, [math]::Min(500, $link.Session.MaxPduSize - 3)) }
+
+# Worked out once a day, because it takes a moment
+function Get-PrayerTable {
+    $today = (Get-Date).Date
+    if ($script:tableFor -ne $today) {
+        $script:table = ConvertTo-PrayerTable $City $today ([TimeZoneInfo]::Local.GetUtcOffset($today).TotalHours)
+        $script:tableFor = $today
+    }
+    $script:table
 }
 
 function New-State { @{ WasLocked = $false; SentVersion = -1; NeedAfter = 0; Beat = [Diagnostics.Stopwatch]::StartNew() } }
@@ -260,12 +340,15 @@ function Step-Display($link, $shared, $state) {
     if ($state.Beat.ElapsedMilliseconds -ge 1000) {
         $state.Beat.Restart()
         Send-Bytes $link (New-Message 1 (ConvertTo-Stamp (Get-Date)))
-        if (-not (Test-DisplayHasDay $link)) { $state.SentVersion = -1 }
+        $has = Get-DisplayState $link
+        if (-not ($has -band 1)) { $state.SentVersion = -1 }
+        if ($City -and -not ($has -band 2)) {
+            foreach ($b in (Split-Payload (Get-PrayerTable) (Get-ChunkSize $link))) { Send-Bytes $link $b }
+        }
     }
     $version = $shared.Version
     if ($version -gt $state.NeedAfter -and $version -ne $state.SentVersion) {
-        $size = [math]::Max(20, [math]::Min(500, $link.Session.MaxPduSize - 3))
-        foreach ($b in (Split-Payload (ConvertTo-Payload $shared.Day) $size)) {
+        foreach ($b in (Split-Payload (ConvertTo-Payload $shared.Day) (Get-ChunkSize $link))) {
             if (Test-Locked) { return }     # locked in the middle: the next step blanks it
             Send-Bytes $link $b
         }
@@ -275,6 +358,7 @@ function Step-Display($link, $shared, $state) {
 }
 
 function Start-DeskDisplay {
+    if ($City -and -not $cities.ContainsKey($City)) { throw "Unknown city '$City'. Known: $(($cities.Keys | Sort-Object) -join ', ')" }
     $script:session = (Get-Process -Id $PID).SessionId
     $shared = [hashtable]::Synchronized(@{ Stop = $false; ReadNow = $false; Locked = $false; Starts = @(); Version = 0; Error = ''; Refresh = $RefreshSeconds
         Day = @{ Updated = Get-Date; Events = @(); Reminders = @(); Note = '' } })
@@ -294,6 +378,7 @@ function Start-DeskDisplay {
             return
         }
         Initialize-Bluetooth
+        if ($City) { [void](Get-PrayerTable) }
         Write-Host 'Desk Display is running. Keep this window open; Ctrl+C stops it.'
         while ($true) {
             try {
