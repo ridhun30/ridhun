@@ -81,7 +81,18 @@ bool model_message(model_t *m, const uint8_t *p, size_t n, uint32_t now_ms) {
         if (n != 5) return false;
         m->clock_base = rd32(p + 1);
         m->clock_ms = now_ms;
+        if (m->notice_start) { m->notice_start = 0; m->revision++; }    // unlocked again
         break;
+    case MSG_NOTICE: {
+        if (n != 9) return false;
+        uint32_t start = rd32(p + 1), now = rd32(p + 5);
+        if (start <= now || start - now > 3600) return false;
+        if (m->has_data || m->receiving) model_wipe(m);
+        if (m->notice_start != start) { m->notice_start = start; m->revision++; }
+        m->clock_base = now;
+        m->clock_ms = now_ms;
+        break;
+    }
     case MSG_BLANK:
         model_wipe(m);
         break;
@@ -103,6 +114,7 @@ bool model_message(model_t *m, const uint8_t *p, size_t n, uint32_t now_ms) {
             m->rx[m->rx_len] = 0;
             wipe(&m->day, sizeof m->day);
             good = m->has_data = parse(&m->day, (char *)m->rx);
+            m->notice_start = 0;
             m->revision++;
         }
         drop_rx(m);
@@ -117,7 +129,7 @@ bool model_message(model_t *m, const uint8_t *p, size_t n, uint32_t now_ms) {
 }
 
 void model_tick(model_t *m, uint32_t now_ms) {
-    if ((m->has_data || m->receiving) && now_ms - m->last_heard_ms >= ALIVE_TIMEOUT_MS) model_wipe(m);
+    if ((m->has_data || m->receiving || m->notice_start) && now_ms - m->last_heard_ms >= ALIVE_TIMEOUT_MS) model_wipe(m);
 }
 
 int64_t model_now(const model_t *m, uint32_t now_ms) {

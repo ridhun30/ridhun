@@ -12,7 +12,8 @@
 #define TITLE_BYTES 160
 
 // First byte of every Bluetooth write
-enum { MSG_ALIVE = 1, MSG_BLANK = 2, MSG_BEGIN = 3, MSG_CHUNK = 4, MSG_COMMIT = 5 };
+enum { MSG_ALIVE = 1, MSG_BLANK = 2, MSG_BEGIN = 3, MSG_CHUNK = 4, MSG_COMMIT = 5,
+       MSG_NOTICE = 6 };   // PC locked, meeting soon: only two times, never a name
 
 // Times are seconds since 1970 in the PC's own local time, so the display needs no time zone.
 typedef struct { int64_t start, end; bool all_day; char title[TITLE_BYTES]; } event_t;
@@ -35,6 +36,7 @@ typedef struct {
     uint8_t rx[MAX_PAYLOAD + 1];
     size_t rx_len, rx_expected;
     bool receiving;
+    int64_t notice_start;       // start of the coming meeting while the PC is locked, 0 = none
 } model_t;
 
 void model_init(model_t *m);

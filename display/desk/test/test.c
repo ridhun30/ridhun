@@ -89,6 +89,18 @@ int main(int argc, char **argv) {
     assert(word(MSG_BEGIN, strlen(text), 74000) && chunks(text, 200, 100, 74000) && holds("Budget"));
     assert(blank(74001) && !holds("Budget") && !chunks(text, 100, 100, 74002));
 
+    // Locked with a meeting soon: the time only, and the names are gone
+    #define NOTICE(start, now, t) ({ uint8_t b[9] = {MSG_NOTICE}; le(b + 1, start); le(b + 5, now); model_message(&m, b, 9, t); })
+    assert(send(text, 200, 75000) && holds("Budget"));
+    assert(NOTICE(NOW + 300, NOW, 75100) && m.notice_start == NOW + 300 && !m.has_data && !holds("Budget"));
+    assert(model_now(&m, 77100) == NOW + 2);
+    model_tick(&m, 80099); assert(m.notice_start);
+    model_tick(&m, 80100); assert(!m.notice_start);                              // the 5 second rule holds here too
+    assert(NOTICE(NOW + 300, NOW, 81000) && blank(81001) && !m.notice_start);
+    assert(NOTICE(NOW + 300, NOW, 81002) && word(MSG_ALIVE, NOW, 81003) && !m.notice_start);
+    assert(NOTICE(NOW + 300, NOW, 81004) && send(text, 200, 81005) && !m.notice_start && m.has_data);
+    assert(blank(81006) && !NOTICE(NOW, NOW, 81007) && !NOTICE(NOW + 9999, NOW, 81007) && !m.notice_start);
+
     // The millisecond counter wraps after 49 days
     assert(word(MSG_ALIVE, NOW, 0xFFFFFF00u) && send(text, 200, 0xFFFFFF00u));
     model_tick(&m, 0x100); assert(m.has_data);
@@ -110,7 +122,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 200000; i++) {           // random messages must never crash it
         uint8_t b[64]; int k = rand() % 64;
         for (int j = 0; j < k; j++) b[j] = rand();
-        if (k) b[0] %= 7;
+        if (k) b[0] %= 8;
         model_message(&m, b, k, i * 3);
         if (i % 50 == 0) {                       // and a well-formed envelope with rubbish inside
             char t[300] = "desk1\n"; int l = 6 + rand() % 290;
@@ -141,6 +153,7 @@ int main(int argc, char **argv) {
     ui_show_day(&m.day, NOW + 9 * 3600); shot("screen-evening.ppm");
     strcpy(m.day.note, "Outlook is closed"); m.day.event_count = m.day.reminder_count = m.day.reminder_total = 0;
     ui_show_day(&m.day, NOW); shot("screen-empty.ppm");
+    ui_show_notice(NOW + 25 * 60, NOW + 20 * 60 + 5); shot("screen-notice.ppm");
     // The heads-up: from 5:00 to 4:41 before the meeting, never at other times
     sample(); assert(send(text, 180, 1));
     int64_t start = m.day.events[0].start;

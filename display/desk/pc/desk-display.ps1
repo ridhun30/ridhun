@@ -2,7 +2,8 @@
 Desk Display: sends today's Outlook events, tasks and flagged emails to the display over Bluetooth.
 
 - Reads Outlook only. Changes nothing in it, writes no files, uses no internet.
-- Locking the PC blanks the display at once. If this program stops for any reason,
+- Locking the PC blanks the display at once. While locked it only lights up in the 5 minutes before
+  a meeting, with the time and a countdown: no names and no reminders. If this program stops for any reason,
   the display blanks itself after 5 seconds.
 - Needs Windows PowerShell 5.1 (the one built into Windows), not PowerShell 7.
 
@@ -67,6 +68,15 @@ function New-Message([int]$kind, [long]$value) {
     [byte[]]@($kind, ($value -band 255), (($value -shr 8) -band 255), (($value -shr 16) -band 255), (($value -shr 24) -band 255))
 }
 
+function New-Notice([datetime]$start, [datetime]$now) {
+    [byte[]]((New-Message 6 (ConvertTo-Stamp $start)) + (New-Message 0 (ConvertTo-Stamp $now))[1..4])
+}
+
+# The first meeting that starts within 5 minutes, or nothing
+function Get-NextStart($starts, [datetime]$now) {
+    $starts | Where-Object { $_ -and $_ -gt $now.AddSeconds(1) -and $_ -le $now.AddMinutes(5) } | Select-Object -First 1
+}
+
 # Splits a payload into Bluetooth writes of at most $size bytes
 function Split-Payload([byte[]]$payload, [int]$size) {
     $out = New-Object System.Collections.Generic.List[byte[]]
@@ -128,7 +138,10 @@ $reader = {
             # Never start Outlook by ourselves
             $me = (Get-Process -Id $PID).SessionId
             if (Get-Process OUTLOOK -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $me }) {
-                if (-not $shared.Locked) { $shared.Day = Read-Outlook; $shared.Version++ }
+                $day = Read-Outlook
+                $shared.Starts = @($day.Events | Where-Object { -not $_.AllDay } | ForEach-Object { $_.Start } | Sort-Object)
+                if (-not $shared.Locked) { $shared.Day = $day; $shared.Version++ }
+                $day = $null
             } else { $note = 'Outlook is closed' }
         } catch { $note = 'Outlook did not answer'; $shared.Error = $_.Exception.Message }
         [GC]::Collect(); [GC]::WaitForPendingFinalizers()   # lets go of Outlook's objects
@@ -232,12 +245,15 @@ function Step-Display($link, $shared, $state) {
     $locked = Test-Locked
     $shared.Locked = $locked
     if ($locked) {
-        # Said again every second, in case one gets lost
-        if (-not $state.WasLocked -or $state.Beat.ElapsedMilliseconds -ge 1000) { Send-Bytes $link ([byte[]]@(2)); $state.Beat.Restart() }
+        # Blank at once, then say it again every second in case one gets lost.
+        # In the 5 minutes before a meeting, send its time instead: just the time, never the name.
+        $soon = if ($state.WasLocked) { Get-NextStart $shared.Starts (Get-Date) }
+        if ($soon) { if ($state.Beat.ElapsedMilliseconds -ge 1000) { Send-Bytes $link (New-Notice $soon (Get-Date)); $state.Beat.Restart() } }
+        elseif (-not $state.WasLocked -or $state.Beat.ElapsedMilliseconds -ge 1000) { Send-Bytes $link ([byte[]]@(2)); $state.Beat.Restart() }
         if (-not $state.WasLocked) { $shared.Day = @{ Updated = Get-Date; Events = @(); Reminders = @(); Note = '' } }
         $state.WasLocked = $true
         $state.SentVersion = -1
-        Write-Status 'PC locked, display blank'
+        Write-Status 'PC locked, display private'
         return
     }
     if ($state.WasLocked) { $state.WasLocked = $false; $state.NeedAfter = $shared.Version; $shared.ReadNow = $true }
@@ -260,7 +276,7 @@ function Step-Display($link, $shared, $state) {
 
 function Start-DeskDisplay {
     $script:session = (Get-Process -Id $PID).SessionId
-    $shared = [hashtable]::Synchronized(@{ Stop = $false; ReadNow = $false; Locked = $false; Version = 0; Error = ''; Refresh = $RefreshSeconds
+    $shared = [hashtable]::Synchronized(@{ Stop = $false; ReadNow = $false; Locked = $false; Starts = @(); Version = 0; Error = ''; Refresh = $RefreshSeconds
         Day = @{ Updated = Get-Date; Events = @(); Reminders = @(); Note = '' } })
     $space = [runspacefactory]::CreateRunspace(); $space.ApartmentState = 'STA'; $space.Open()
     $ps = [powershell]::Create(); $ps.Runspace = $space

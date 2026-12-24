@@ -20,6 +20,8 @@ Never for all-day events, and never while the display is dark.
 ## When the display goes dark
 
 - PC locked: the PC checks about twice a second and tells the display at once.
+- Exception while locked: in the 5 minutes before a meeting it shows "Meeting in 5 min" and the start
+  time. No name, no reminders; the PC sends only the two times.
 - Link lost, PC asleep or program stopped: dark at the latest 5 seconds after the last signal.
 - Dark means the light is off and the events are wiped from memory. They are never stored, so
   unplugging also clears them. After unlocking, the PC reads Outlook afresh and sends again.

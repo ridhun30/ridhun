@@ -62,6 +62,17 @@ $sent.Clear(); $script:lock = $true; Step-Display $link $shared $state
 Check (($sent -join '') -eq '2' -and $shared.Locked -and $shared.Day.Events.Count -eq 0) 'lock blanks at once and drops the events'
 Step-Display $link $shared $state; Check ($sent.Count -eq 1) 'no flood while locked'
 Start-Sleep -Milliseconds 1010; Step-Display $link $shared $state; Check (($sent -join '') -eq '22') 'blank repeated'
+# A meeting soon while locked: its time and nothing else
+$soon = (Get-Date).AddMinutes(3)
+$shared.Starts = @((Get-Date).AddMinutes(-10), $soon, (Get-Date).AddMinutes(4)); $sent.Clear()
+Step-Display $link $shared $state; Check ($sent.Count -eq 0) 'no flood of notices'
+Start-Sleep -Milliseconds 1010; Step-Display $link $shared $state; Check (($sent -join '') -eq '6') 'notice while locked'
+$n = New-Notice $soon ([datetime]'2026-12-23 10:35')
+Check ($n.Length -eq 9 -and [BitConverter]::ToUInt32($n, 1) -eq (ConvertTo-Stamp $soon) -and [BitConverter]::ToUInt32($n, 5) -eq 1798022100) 'notice holds two times only'
+Check (-not (Get-NextStart @($now.AddMinutes(6), $now.AddMinutes(-1), $now) $now)) 'not too early, not after the start'
+Check (-not (Get-NextStart @() $now) -and -not (Get-NextStart $null $now)) 'no meetings'
+$other = New-State; $sent.Clear(); Step-Display $link $shared $other; Check (($sent -join '') -eq '2') 'locking blanks first, even with a meeting soon'
+$shared.Starts = @(); Start-Sleep -Milliseconds 1010; $sent.Clear(); Step-Display $link $shared $state; Check (($sent -join '') -eq '2') 'dark again once it has started'
 $state.SentVersion = -1                                          # the link was lost and came back
 $sent.Clear(); $script:lock = $false; $state.Beat.Restart(); Step-Display $link $shared $state
 Check ($sent.Count -eq 0 -and $shared.ReadNow) 'after unlocking: wait for a fresh read'

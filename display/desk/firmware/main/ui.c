@@ -242,6 +242,16 @@ void ui_show_pairing(const char *code) {
     lv_screen_load(pair_scr);
 }
 
+void ui_show_notice(int64_t start, int64_t now) {
+    char b[8];
+    int mins = (int)((start - (now - now % 60) + 59) / 60);
+    hhmm(b, sizeof b, start);
+    lv_label_set_text_fmt(pair_title, "Meeting in %d min", mins);
+    lv_label_set_text(pair_code, b);
+    lv_label_set_text(pair_help, "");
+    lv_screen_load(pair_scr);
+}
+
 // Also empties the labels, so no event name stays behind in memory
 void ui_show_black(void) {
     next_start = 0;

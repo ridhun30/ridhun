@@ -60,7 +60,7 @@ void app_main(void) {
     link_start(&callbacks, forget);
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
 
-    enum { BLACK, PAIRING, CODE, DAY } shown = BLACK;
+    enum { BLACK, PAIRING, CODE, DAY, NOTICE } shown = BLACK;
     uint32_t revision = 0, started = now_ms();
     int64_t minute = -1;
     static day_t day;
@@ -74,7 +74,7 @@ void app_main(void) {
         model_tick(model, t);
         bool has = model->has_data, show_code = code_on;
         uint32_t rev = model->revision, c = code;
-        int64_t now = model_now(model, t);
+        int64_t now = model_now(model, t), notice = model->notice_start;
         bool redraw = has && (shown != DAY || rev != revision || now / 60 != minute);
         if (redraw) day = model->day;
         give();
@@ -90,6 +90,16 @@ void app_main(void) {
                 shown = DAY;
             }
             ui_pulse(now, t);
+        } else if (notice > now) {
+            if (shown != NOTICE || rev != revision || now / 60 != minute) {
+                ui_show_black();                 // empties the event labels first
+                ui_show_notice(notice, now);
+                lv_refr_now(NULL);
+                revision = rev;
+                minute = now / 60;
+                if (shown != NOTICE) board_light(true);
+                shown = NOTICE;
+            }
         } else if (show_code || (!link_paired() && t - started > 1500)) {
             int want = show_code ? CODE : PAIRING;
             if (shown != want) {
