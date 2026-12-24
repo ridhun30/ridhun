@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2.8" desk display preview</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;background:#dfe3e1;color:#1c2b28;font:16px/1.5 "Segoe UI",Roboto,Helvetica,Arial,sans-serif;display:flex;flex-direction:column;align-items:center;gap:22px;padding:32px 16px}
+h1{font-size:22px;font-weight:600}
+p{max-width:620px;text-align:center}
+/* Finished size: about 94 x 60 mm case, 57.6 x 43.2 mm picture area */
+#scene{--mm:min(6px,calc((100vw - 32px)/118));position:relative;width:calc(118*var(--mm));height:calc(84*var(--mm));border-radius:8px;overflow:hidden;background:linear-gradient(#cfd6d2 0 68%,#a97c50 68%,#8d6440)}
+#scene.real{--mm:1mm}
+#case{position:absolute;left:calc(12*var(--mm));top:calc(9*var(--mm));width:calc(94*var(--mm));height:calc(60*var(--mm));background:linear-gradient(160deg,#3a3f3e,#222625);border-radius:calc(4*var(--mm));box-shadow:inset 0 calc(.4*var(--mm)) 0 #59605e,0 calc(2*var(--mm)) calc(5*var(--mm)) #0005}
+#glass{position:absolute;left:calc(14.2*var(--mm));top:calc(6.4*var(--mm));width:calc(65.6*var(--mm));height:calc(47.2*var(--mm));background:#080a0a;border-radius:calc(1*var(--mm))}
+canvas{position:absolute;left:calc(4*var(--mm));top:calc(2*var(--mm));width:calc(57.6*var(--mm));height:calc(43.2*var(--mm))}
+.foot{position:absolute;top:calc(68*var(--mm));width:calc(16*var(--mm));height:calc(5*var(--mm));background:#1b1f1e;border-radius:0 0 calc(1.5*var(--mm)) calc(1.5*var(--mm))}
+#shadow{position:absolute;left:calc(14*var(--mm));top:calc(71*var(--mm));width:calc(90*var(--mm));height:calc(5*var(--mm));background:#0006;border-radius:50%;filter:blur(calc(1.5*var(--mm)))}
+#cable{position:absolute;left:calc(105*var(--mm));top:calc(58*var(--mm));width:calc(20*var(--mm));height:calc(16*var(--mm));border:calc(1.4*var(--mm)) solid #1b1f1e;border-width:0 0 calc(1.4*var(--mm)) calc(1.4*var(--mm));border-radius:0 0 0 calc(9*var(--mm))}
+.controls{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+button{font:inherit;padding:8px 14px;border:1px solid #7d8d88;border-radius:6px;background:#fff;color:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#1d4a41;border-color:#1d4a41;color:#fff}
+button:focus-visible{outline:3px solid #b98f0e;outline-offset:2px}
+</style>
+</head>
+<body>
+<h1>Your desk display, 2.8" screen</h1>
+<div id="scene">
+  <div id="shadow"></div><div id="cable"></div>
+  <span class="foot" style="left:18%"></span><span class="foot" style="right:18%"></span>
+  <div id="case"><div id="glass"><canvas id="screen" width="320" height="240" role="img"></canvas></div></div>
+</div>
+<div class="controls" id="scenes"></div>
+<div class="controls"><button id="size" aria-pressed="false">Show approximate real size</button></div>
+<p>Sample data, drawn at the screen's real 320 × 240 pixels. The case and stand are an example; yours depends on what you buy or print.</p>
+<script>
+const scenes = {
+  "Morning": {clock:"10:35", next:["In 25 min","Budget review","11:00"],
+    events:[["16:30","Dentist"],["Tomorrow","Office closed"],["Friday","10:00 Project check-in"]],
+    tasks:[["Send expense report","Overdue",1],["Pick up parcel","17:30"],["Reply to supplier quote","Today"]], status:"Updated 10:35"},
+  "In a meeting": {clock:"11:20", next:["Now, until 12:00","Budget review","40 min left"], now:1,
+    events:[["16:30","Dentist"],["Tomorrow","Office closed"],["Friday","10:00 Project check-in"]],
+    tasks:[["Send expense report","Overdue",1],["Pick up parcel","17:30"],["Reply to supplier quote","Today"]], status:"Updated 11:20"},
+  "Outlook closed": {clock:"19:05", next:["Today","Nothing more scheduled",""],
+    events:[["Tomorrow","Office closed"],["Friday","10:00 Project check-in"],["Friday","12:30 Lunch with Sam"]],
+    tasks:[["Send expense report","Overdue",1],["Reply to supplier quote","Today"],["Book car service","Saturday"]], status:"Outlook closed. Last update 17:40", stale:1}
+};
+const cv=document.getElementById("screen"), c=cv.getContext("2d");
+function text(s,x,y,size,color,o={}){
+  c.font=(o.bold?"600 ":"")+size+'px "Segoe UI",Roboto,Helvetica,Arial,sans-serif';
+  c.fillStyle=color; c.textAlign=o.right?"right":"left"; c.textBaseline="alphabetic";
+  if(o.max&&c.measureText(s).width>o.max){while(c.measureText(s+"…").width>o.max)s=s.slice(0,-1);s=s.trimEnd()+"…"}
+  c.fillText(s,x,y); return c.measureText(s).width;
+}
+function draw(name){
+  const s=scenes[name], ink="#f0f5f2", soft="#9db3ab", warm="#ffa071";
+  c.fillStyle="#0c1412"; c.fillRect(0,0,320,240);
+  text(s.clock,10,35,34,ink,{bold:1});
+  text("Wednesday",310,20,14,ink,{right:1}); text("23 December",310,37,13,soft,{right:1});
+  c.fillStyle=s.now?"#8f3d1c":"#1d4a41"; c.fillRect(0,46,320,42);
+  text(s.next[0],10,61,12,"#d3e4dd");
+  text(s.next[1],10,80,17,"#fff",{bold:1,max:s.next[2]?205:300}); text(s.next[2],310,80,15,"#fff",{right:1});
+  s.events.forEach((e,i)=>{const y=107+i*20; text(e[0],10,y,14,soft); text(e[1],90,y,14,ink,{max:220})});
+  c.fillStyle="#2c403a"; c.fillRect(10,154,300,1);
+  s.tasks.forEach((t,i)=>{const y=173+i*20, col=t[2]?warm:soft;
+    c.strokeStyle=col; c.strokeRect(10.5,y-10.5,10,10);
+    const w=text(t[1],310,y,13,col,{right:1}); text(t[0],28,y,14,ink,{max:272-w})});
+  text(s.status,10,234,11,s.stale?warm:soft);
+  cv.setAttribute("aria-label",[s.clock,...s.next,...s.events.flat(),...s.tasks.map(t=>t[0]+" "+t[1]),s.status].join(", "));
+  for(const b of box.children) b.setAttribute("aria-pressed",b.textContent===name);
+}
+const box=document.getElementById("scenes");
+for(const n in scenes){const b=document.createElement("button");b.textContent=n;b.onclick=()=>draw(n);box.append(b)}
+const size=document.getElementById("size");
+size.onclick=()=>size.setAttribute("aria-pressed",document.getElementById("scene").classList.toggle("real"));
+draw("Morning");
+</script>
+</body>
+</html>
