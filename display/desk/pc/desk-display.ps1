@@ -1,0 +1,306 @@
+<#
+Desk Display: sends today's Outlook events, tasks and flagged emails to the display over Bluetooth.
+
+- Reads Outlook only. Changes nothing in it, writes no files, uses no internet.
+- Locking the PC blanks the display at once. If this program stops for any reason,
+  the display blanks itself after 5 seconds.
+- Needs Windows PowerShell 5.1 (the one built into Windows), not PowerShell 7.
+
+First pair the display: Windows Settings > Bluetooth > Add device > Desk Display.
+Stop with Ctrl+C or by closing the window.
+
+  -Preview   show what would be sent, without Bluetooth
+#>
+param([switch]$Preview, [int]$RefreshSeconds = 60)
+$ErrorActionPreference = 'Stop'
+
+# ---- What gets sent ---------------------------------------------------------------------------
+
+# One line of plain text: no tabs or line breaks, no emoji (the display has no pictures for them)
+function Format-Title([string]$text, [int]$max = 70) {
+    $t = $text -replace '[\uD800-\uDFFF\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFE00-\uFE0F\uFEFF\u2600-\u27BF]', ''
+    $t = ($t -replace '[\x00-\x1F\x7F\s]+', ' ').Trim()
+    if ($t.Length -gt $max) { $t = $t.Substring(0, $max).Trim() }
+    if ($t) { $t } else { '(no title)' }
+}
+
+# Seconds since 1970 in this PC's local time. Works whatever calendar Windows shows.
+function ConvertTo-Stamp([datetime]$d) { [long][math]::Floor(($d.Ticks - 621355968000000000) / 10000000) }
+
+# $day: Updated, Events (Start, End, AllDay, Title), Reminders (Due or $null, Mail, Title), Note
+function ConvertTo-Payload($day) {
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('desk1')
+    $lines.Add("U`t$(ConvertTo-Stamp $day.Updated)")
+    $lines.Add("C`t$(@($day.Reminders).Count)")
+    if ($day.Note) { $lines.Add("N`t$(Format-Title $day.Note)") }
+    foreach ($e in @($day.Events | Sort-Object { $_.Start.Ticks }, Title | Select-Object -First 12)) {
+        $kind = if ($e.AllDay) { 'a' } else { '-' }
+        $lines.Add("E`t$(ConvertTo-Stamp $e.Start)`t$(ConvertTo-Stamp $e.End)`t$kind`t$(Format-Title $e.Title)")
+    }
+    # Earliest due date first, "no date" last, tasks before emails on the same day
+    $sorted = $day.Reminders | Sort-Object { if ($_.Due) { $_.Due.Date.Ticks } else { [long]::MaxValue } }, { [int]$_.Mail }, Title
+    foreach ($r in @($sorted | Select-Object -First 12)) {
+        $due = if ($r.Due) { ConvertTo-Stamp $r.Due.Date } else { 0 }
+        $kind = if ($r.Mail) { 'm' } else { 't' }
+        $lines.Add("R`t$due`t$kind`t$(Format-Title $r.Title)")
+    }
+    [Text.Encoding]::UTF8.GetBytes(($lines -join "`n") + "`n")
+}
+
+$script:crcTable = $null
+function Get-Crc32([byte[]]$bytes) {
+    if (-not $script:crcTable) {
+        $script:crcTable = New-Object 'long[]' 256
+        for ($i = 0; $i -lt 256; $i++) {
+            [long]$c = $i
+            for ($k = 0; $k -lt 8; $k++) { if ($c -band 1) { $c = ($c -shr 1) -bxor 3988292384L } else { $c = $c -shr 1 } }
+            $script:crcTable[$i] = $c
+        }
+    }
+    [long]$crc = 4294967295L
+    foreach ($b in $bytes) { $crc = ($crc -shr 8) -bxor $script:crcTable[($crc -bxor $b) -band 255] }
+    $crc -bxor 4294967295L
+}
+
+function New-Message([int]$kind, [long]$value) {
+    [byte[]]@($kind, ($value -band 255), (($value -shr 8) -band 255), (($value -shr 16) -band 255), (($value -shr 24) -band 255))
+}
+
+# Splits a payload into Bluetooth writes of at most $size bytes
+function Split-Payload([byte[]]$payload, [int]$size) {
+    $out = New-Object System.Collections.Generic.List[byte[]]
+    $out.Add((New-Message 3 $payload.Length))
+    for ($i = 0; $i -lt $payload.Length; $i += $size - 1) {
+        $n = [math]::Min($size - 1, $payload.Length - $i)
+        $b = New-Object byte[] ($n + 1)
+        $b[0] = 4
+        [Array]::Copy($payload, $i, $b, 1, $n)
+        $out.Add($b)
+    }
+    $out.Add((New-Message 5 (Get-Crc32 $payload)))
+    , $out
+}
+
+# ---- Reading Outlook --------------------------------------------------------------------------
+# Runs beside the main loop, so a slow Outlook never delays the lock or the "still here" signal.
+
+$reader = {
+    param($shared)
+    function Read-Outlook {
+        $app = New-Object -ComObject Outlook.Application
+        $mapi = $app.GetNamespace('MAPI')
+        $now = Get-Date
+        $events = New-Object System.Collections.ArrayList
+        $reminders = New-Object System.Collections.ArrayList
+
+        $items = $mapi.GetDefaultFolder(9).Items            # 9 = Calendar
+        $items.Sort('[Start]')                              # must come before IncludeRecurrences
+        $items.IncludeRecurrences = $true
+        $to = $now.Date.AddDays(7)
+        # Outlook expects dates in this PC's own regional format
+        $found = $items.Restrict("[Start] < '$($to.ToString('g'))' AND [End] > '$($now.ToString('g'))'")
+        $e = $found.GetFirst()
+        while ($e -and $events.Count -lt 40) {
+            if ($e.MeetingStatus -notin 5, 7) {             # 5 and 7 = cancelled
+                $title = if ($e.Sensitivity -ge 2) { 'Private' } else { [string]$e.Subject }
+                [void]$events.Add([pscustomobject]@{ Start = $e.Start; End = $e.End; AllDay = [bool]$e.AllDayEvent; Title = $title })
+            }
+            $e = $found.GetNext()
+        }
+
+        foreach ($i in $mapi.GetDefaultFolder(28).Items) {  # 28 = To-Do list: tasks and flagged emails
+            if ($i.Class -eq 48 -and -not $i.Complete) {
+                $due = $i.DueDate; $title = $i.Subject; $mail = $false; $private = $i.Sensitivity -ge 2
+            } elseif ($i.Class -eq 43 -and $i.FlagStatus -eq 2) {
+                $due = $i.TaskDueDate; $title = $i.TaskSubject; $mail = $true; $private = $i.Sensitivity -ge 2
+                if (-not $title) { $title = $i.Subject }
+            } else { continue }
+            if ($due.Year -ge 4000) { $due = $null }        # Outlook uses 4501 for "no date"
+            if ($private) { $title = 'Private' }
+            [void]$reminders.Add([pscustomobject]@{ Due = $due; Mail = $mail; Title = [string]$title })
+        }
+        @{ Updated = $now; Events = $events; Reminders = $reminders; Note = '' }
+    }
+    while (-not $shared.Stop) {
+        $note = ''
+        try {
+            # Never start Outlook by ourselves
+            $me = (Get-Process -Id $PID).SessionId
+            if (Get-Process OUTLOOK -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $me }) {
+                if (-not $shared.Locked) { $shared.Day = Read-Outlook; $shared.Version++ }
+            } else { $note = 'Outlook is closed' }
+        } catch { $note = 'Outlook did not answer'; $shared.Error = $_.Exception.Message }
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()   # lets go of Outlook's objects
+        if ($note -and $shared.Day.Note -ne $note) {
+            $old = $shared.Day
+            $shared.Day = @{ Updated = $old.Updated; Events = $old.Events; Reminders = $old.Reminders; Note = $note }
+            $shared.Version++
+        }
+        for ($s = 0; $s -lt $shared.Refresh -and -not $shared.Stop -and -not $shared.ReadNow; $s++) { Start-Sleep 1 }
+        $shared.ReadNow = $false
+    }
+}
+
+# ---- Lock -------------------------------------------------------------------------------------
+
+# Windows runs LogonUI in this session while the lock screen shows. If in doubt: locked.
+function Test-Locked {
+    try { [bool](Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $script:session }) }
+    catch { $true }
+}
+
+# ---- Bluetooth --------------------------------------------------------------------------------
+
+$serviceId = [guid]'5d1c0001-7a3e-4c57-9b1d-2f6e8a40c3b2'
+$inboxId = [guid]'5d1c0002-7a3e-4c57-9b1d-2f6e8a40c3b2'
+$statusId = [guid]'5d1c0003-7a3e-4c57-9b1d-2f6e8a40c3b2'
+
+function Initialize-Bluetooth {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $types = @{
+        'Windows.Devices.Bluetooth' = 'BluetoothLEDevice', 'BluetoothCacheMode'
+        'Windows.Devices.Bluetooth.GenericAttributeProfile' = 'GattSession', 'GattProtectionLevel', 'GattDeviceServicesResult',
+            'GattCharacteristicsResult', 'GattWriteResult', 'GattReadResult'
+        'Windows.Devices.Enumeration' = 'DeviceInformation', 'DeviceInformationCollection'
+        'Windows.Storage.Streams' = 'DataReader', 'IBuffer'
+    }
+    foreach ($ns in $types.Keys) { foreach ($t in $types[$ns]) { [void][type]::GetType("$ns.$t, $ns, ContentType=WindowsRuntime", $true) } }
+    $script:asTask = [WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    } | Select-Object -First 1
+}
+
+# Waits for a Windows Bluetooth call, but never longer than $ms
+function Wait-For($operation, [type]$type, [int]$ms = 2000) {
+    $task = $script:asTask.MakeGenericMethod($type).Invoke($null, @($operation))
+    if (-not $task.Wait($ms)) { throw 'Bluetooth did not answer in time' }
+    $task.Result
+}
+
+function Connect-Display {
+    $selector = [Windows.Devices.Bluetooth.BluetoothLEDevice]::GetDeviceSelectorFromPairingState($true)
+    $list = Wait-For ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector)) ([Windows.Devices.Enumeration.DeviceInformationCollection]) 10000
+    $info = $list | Where-Object { $_.Name -eq 'Desk Display' } | Select-Object -First 1
+    if (-not $info) { throw 'The display is not paired yet. Pair it in Windows Settings > Bluetooth > Add device.' }
+    $link = @{}
+    try {
+        $link.Device = Wait-For ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($info.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice]) 10000
+        $link.Session = Wait-For ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession]::FromDeviceIdAsync($link.Device.BluetoothDeviceId)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession]) 10000
+        $link.Session.MaintainConnection = $true
+        $fresh = [Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached
+        $r = Wait-For ($link.Device.GetGattServicesForUuidAsync($serviceId, $fresh)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult]) 15000
+        if ("$($r.Status)" -ne 'Success' -or $r.Services.Count -eq 0) { throw 'The display is out of reach or switched off' }
+        $link.Service = $r.Services[0]
+        foreach ($c in @(@('Inbox', $inboxId), @('Status', $statusId))) {
+            $r = Wait-For ($link.Service.GetCharacteristicsForUuidAsync($c[1], $fresh)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult]) 10000
+            if ("$($r.Status)" -ne 'Success' -or $r.Characteristics.Count -eq 0) { throw 'The display answered in an unexpected way' }
+            $link[$c[0]] = $r.Characteristics[0]
+            $link[$c[0]].ProtectionLevel = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattProtectionLevel]::EncryptionAndAuthenticationRequired
+        }
+        $link
+    } catch { Disconnect-Display $link; throw }
+}
+
+function Disconnect-Display($link) {
+    foreach ($k in 'Service', 'Session', 'Device') { if ($link -and $link[$k]) { try { $link[$k].Dispose() } catch { } } }
+}
+
+function Send-Bytes($link, [byte[]]$bytes) {
+    $buffer = [System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions]::AsBuffer($bytes)
+    $r = Wait-For ($link.Inbox.WriteValueWithResultAsync($buffer)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattWriteResult]) 4000
+    if ("$($r.Status)" -ne 'Success') { throw "The display did not accept a message ($($r.Status))" }
+}
+
+function Test-DisplayHasDay($link) {
+    $fresh = [Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached
+    $r = Wait-For ($link.Status.ReadValueAsync($fresh)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult])
+    if ("$($r.Status)" -ne 'Success') { throw "The display did not answer ($($r.Status))" }
+    [Windows.Storage.Streams.DataReader]::FromBuffer($r.Value).ReadByte() -eq 1
+}
+
+# ---- Main loop --------------------------------------------------------------------------------
+
+function Write-Status([string]$text) {
+    if ($text -ne $script:lastStatus) { Write-Host "$((Get-Date).ToString('HH:mm:ss'))  $text"; $script:lastStatus = $text }
+}
+
+function New-State { @{ WasLocked = $false; SentVersion = -1; NeedAfter = 0; Beat = [Diagnostics.Stopwatch]::StartNew() } }
+
+# One step, about twice a second. $state carries what was sent so far.
+function Step-Display($link, $shared, $state) {
+    $locked = Test-Locked
+    $shared.Locked = $locked
+    if ($locked) {
+        # Said again every second, in case one gets lost
+        if (-not $state.WasLocked -or $state.Beat.ElapsedMilliseconds -ge 1000) { Send-Bytes $link ([byte[]]@(2)); $state.Beat.Restart() }
+        if (-not $state.WasLocked) { $shared.Day = @{ Updated = Get-Date; Events = @(); Reminders = @(); Note = '' } }
+        $state.WasLocked = $true
+        $state.SentVersion = -1
+        Write-Status 'PC locked, display blank'
+        return
+    }
+    if ($state.WasLocked) { $state.WasLocked = $false; $state.NeedAfter = $shared.Version; $shared.ReadNow = $true }
+    if ($state.Beat.ElapsedMilliseconds -ge 1000) {
+        $state.Beat.Restart()
+        Send-Bytes $link (New-Message 1 (ConvertTo-Stamp (Get-Date)))
+        if (-not (Test-DisplayHasDay $link)) { $state.SentVersion = -1 }
+    }
+    $version = $shared.Version
+    if ($version -gt $state.NeedAfter -and $version -ne $state.SentVersion) {
+        $size = [math]::Max(20, [math]::Min(500, $link.Session.MaxPduSize - 3))
+        foreach ($b in (Split-Payload (ConvertTo-Payload $shared.Day) $size)) {
+            if (Test-Locked) { return }     # locked in the middle: the next step blanks it
+            Send-Bytes $link $b
+        }
+        $state.SentVersion = $version
+        Write-Status 'Connected, display is up to date'
+    }
+}
+
+function Start-DeskDisplay {
+    $script:session = (Get-Process -Id $PID).SessionId
+    $shared = [hashtable]::Synchronized(@{ Stop = $false; ReadNow = $false; Locked = $false; Version = 0; Error = ''; Refresh = $RefreshSeconds
+        Day = @{ Updated = Get-Date; Events = @(); Reminders = @(); Note = '' } })
+    $space = [runspacefactory]::CreateRunspace(); $space.ApartmentState = 'STA'; $space.Open()
+    $ps = [powershell]::Create(); $ps.Runspace = $space
+    [void]$ps.AddScript($reader.ToString()).AddArgument($shared)
+    $job = $ps.BeginInvoke()
+    $link = $null
+    $state = New-State
+    try {
+        if ($Preview) {
+            Write-Host 'Reading Outlook...'
+            $wait = [Diagnostics.Stopwatch]::StartNew()
+            while ($shared.Version -eq 0 -and $wait.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 200 }
+            if ($shared.Error) { Write-Host "Error: $($shared.Error)" -ForegroundColor Red }
+            [Text.Encoding]::UTF8.GetString((ConvertTo-Payload $shared.Day))
+            return
+        }
+        Initialize-Bluetooth
+        Write-Host 'Desk Display is running. Keep this window open; Ctrl+C stops it.'
+        while ($true) {
+            try {
+                if (-not $link) {
+                    Write-Status 'Looking for the display...'
+                    $link = Connect-Display
+                    $state.SentVersion = -1
+                }
+                Step-Display $link $shared $state
+                Start-Sleep -Milliseconds 400
+            } catch {
+                $why = $_.Exception; while ($why.InnerException) { $why = $why.InnerException }
+                Write-Status $why.Message
+                Disconnect-Display $link; $link = $null
+                Start-Sleep 3
+            }
+        }
+    } finally {
+        $shared.Stop = $true
+        if ($link) { try { Send-Bytes $link ([byte[]]@(2)) } catch { }; Disconnect-Display $link }
+        [void]$job.AsyncWaitHandle.WaitOne(3000)
+        $ps.Dispose(); $space.Dispose()
+    }
+}
+
+if ($MyInvocation.InvocationName -ne '.') { Start-DeskDisplay }
