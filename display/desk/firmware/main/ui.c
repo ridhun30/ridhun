@@ -16,10 +16,12 @@ LV_FONT_DECLARE(font_small)
 #define WHITE 0xF3F4F5
 #define SOFT 0xAEB4BA
 #define DIM 0x7C838A
+#define FAINT 0x5C636A
 #define WARM 0xFFA071
-#define SEEN 3               // rows that fit; the rest of each list scrolls
-#define ROW_H 71
-#define BACK_TO_TOP_MS 20000 // untouched this long, both lists return to the top
+#define ITEMS LV_MAX(MAX_EVENTS, MAX_REMINDERS)
+#define TOP_H 108             // clock, date and prayer, the same on every page
+#define BACK_MS 20000         // untouched this long: back to the normal page, lists at the top
+#define SLIDE_MS 180
 #define MARGIN 25
 // The gentle heads-up: starts 5 minutes before a meeting, one slow pulse every 2 seconds, for 20 seconds
 #define PULSE_BEFORE_S 300
@@ -28,18 +30,30 @@ LV_FONT_DECLARE(font_small)
 #define PULSE_FOR_S 20
 #define PULSE_MS 2000
 
-typedef struct { lv_obj_t *all, *title, *when, *box, *flap; } row_t;
+typedef struct { lv_obj_t *all, *title, *when, *note, *box, *flap; } row_t;
+// A list that a finger moves up and down: `seen` rows fit, the rest scrolls
+typedef struct { lv_obj_t *v, *more; row_t rows[ITEMS]; int seen, row_h, n, total; } list_t;
+// The pages from left to right. Swiping past either end goes round to the other.
+enum { MONTH, AGENDA, HOME, TODO, PAGES };
 static lv_obj_t *day_scr, *pair_scr, *black_scr, *band, *rule;
-static lv_obj_t *clock_l, *weekday_l, *date_l, *prayer_l, *prayer2_l, *lead_l, *next_l, *next_time_l, *foot_l, *more_l, *no_events_l, *no_rem_l;
+static lv_obj_t *clock_l, *weekday_l, *date_l, *prayer_l, *prayer2_l, *lead_l, *next_l, *next_time_l, *foot_l, *no_events_l, *no_rem_l;
 static lv_obj_t *all_name[5], *all_time[5];
 static lv_obj_t *pair_title, *pair_code, *pair_help;
 static int64_t next_start;     // the coming meeting in the band, 0 = none
 static int64_t prayer_end;     // when the current prayer's time runs out, 0 = none
 static bool pulsing, prayer_pulsing;
 static bool pulse_meeting(int64_t now, uint32_t ms);
-static row_t left[MAX_EVENTS], right[MAX_REMINDERS];
-static lv_obj_t *events_v, *reminders_v;           // the two lists, each scrolled by its own side of the screen
-static int reminder_count, reminder_total;
+static list_t left = {.seen = 3, .row_h = 71}, right = {.seen = 3, .row_h = 71};      // on the normal page, side by side
+static list_t agenda = {.seen = 6, .row_h = 52}, todo = {.seen = 6, .row_h = 52};     // on pages of their own
+static list_t *const LISTS[] = {&left, &right, &agenda, &todo};
+#define EACH_LIST(l) for (list_t *const *l = LISTS; l < LISTS + 4; l++)
+static lv_obj_t *stage, *pages[PAGES], *page_dots[PAGES];
+static int page = HOME;
+static bool open_now;          // the PC is unlocked and its day is showing: only then do swipes count
+static lv_obj_t *month_l, *cell[42], *today_dot, *busy_dot[8], *no_agenda_l, *no_todo_l, *agenda_lead;
+static int64_t today;          // days since 1970
+static uint8_t busy;           // bit n: something on the calendar n days from today
+static int month_off;          // months away from this one
 
 static const char *DAYS[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
 static const char *MONTHS[] = {"January", "February", "March", "April", "May", "June", "July",
@@ -64,8 +78,8 @@ static lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, uint32_t c) {
 }
 
 // A window on a list that a finger moves up and down, stopping on whole rows
-static lv_obj_t *list(int x, int w) {
-    lv_obj_t *o = box(day_scr, x, 210, w, SEEN * ROW_H, BG);
+static lv_obj_t *list(list_t *l, lv_obj_t *p, int x, int y, int w) {
+    lv_obj_t *o = l->v = box(p, x, y, w, l->seen * l->row_h, BG);
     lv_obj_add_flag(o, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_scroll_dir(o, LV_DIR_VER);
     lv_obj_set_scroll_snap_y(o, LV_SCROLL_SNAP_START);
@@ -97,15 +111,17 @@ static void show(lv_obj_t *o, bool on) {
     if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void make_row(row_t *r, lv_obj_t *in, int i, int x, int w, bool mark) {
-    lv_obj_t *p = r->all = box(in, 0, i * ROW_H, lv_obj_get_style_width(in, 0) - 12, ROW_H, BG);
+static lv_obj_t *row_box(list_t *l, int i) {
+    lv_obj_t *p = l->rows[i].all = box(l->v, 0, i * l->row_h, lv_obj_get_style_width(l->v, 0), l->row_h, BAND);
     lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0);
     show(p, false);
-    int y = 4, tx = mark ? x + 34 : x, tw = mark ? w - 34 : w;
-    r->title = label(p, &font_body, WHITE, tx, y, tw, LV_TEXT_ALIGN_LEFT);
-    r->when = label(p, &font_small, SOFT, tx, y + 31, tw, LV_TEXT_ALIGN_LEFT);
-    if (!mark) return;
-    r->box = box(p, x, y + 14, 20, 16, BG);
+    return p;
+}
+
+// A box for a task, an envelope for an email
+static void make_mark(row_t *r, int x, int y) {
+    lv_obj_t *p = r->all;
+    r->box = box(p, x, y, 20, 16, BG);
     lv_obj_set_style_bg_opa(r->box, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(r->box, 2, 0);
     lv_obj_set_style_border_color(r->box, lv_color_hex(SOFT), 0);
@@ -115,30 +131,148 @@ static void make_row(row_t *r, lv_obj_t *in, int i, int x, int w, bool mark) {
     lv_line_set_points(r->flap, v, 3);
     lv_obj_set_style_line_width(r->flap, 2, 0);
     lv_obj_set_style_line_color(r->flap, lv_color_hex(SOFT), 0);
-    lv_obj_set_pos(r->flap, x, y + 15);
+    lv_obj_set_pos(r->flap, x, y + 1);
+}
+
+// Two lines: the name, and when
+static void make_row(list_t *l, int i, int x, int w, bool mark) {
+    row_t *r = &l->rows[i];
+    lv_obj_t *p = row_box(l, i);
+    int y = 4, tx = mark ? x + 34 : x, tw = mark ? w - 34 : w;
+    r->title = label(p, &font_body, WHITE, tx, y, tw, LV_TEXT_ALIGN_LEFT);
+    r->when = label(p, &font_small, SOFT, tx, y + 31, tw, LV_TEXT_ALIGN_LEFT);
+    if (mark) make_mark(r, x, y + 14);
+}
+
+// One line, for the full pages
+static void make_wide_row(list_t *l, int i, bool mark) {
+    row_t *r = &l->rows[i];
+    lv_obj_t *p = row_box(l, i);
+    if (mark) {
+        make_mark(r, MARGIN, 18);
+        r->title = label(p, &font_body, WHITE, 62, 2, 520, LV_TEXT_ALIGN_LEFT);
+        r->when = label(p, &font_small, SOFT, 595, 5, 180, LV_TEXT_ALIGN_RIGHT);
+    } else {
+        r->when = label(p, &font_small, SOFT, MARGIN, 5, 125, LV_TEXT_ALIGN_LEFT);
+        r->note = label(p, &font_small, SOFT, 155, 5, 145, LV_TEXT_ALIGN_LEFT);
+        r->title = label(p, &font_body, WHITE, 310, 2, 465, LV_TEXT_ALIGN_LEFT);
+    }
 }
 
 // "+9 more" counts what is below the last row in view, including what the PC did not send
-static void show_more(void) {
-    int past = (lv_obj_get_scroll_y(reminders_v) + ROW_H / 2) / ROW_H;
-    if (past < 0) past = 0;
-    int more = reminder_total - LV_MIN(past + SEEN, reminder_count);
-    if (more > 0) lv_label_set_text_fmt(more_l, "+%d more", more); else lv_label_set_text(more_l, "");
+static void show_more(list_t *l) {
+    if (!l->more) return;
+    int past = LV_MAX((lv_obj_get_scroll_y(l->v) + l->row_h / 2) / l->row_h, 0);
+    int more = l->total - LV_MIN(past + l->seen, l->n);
+    if (more > 0) lv_label_set_text_fmt(l->more, "+%d more", more); else lv_label_set_text(l->more, "");
 }
-static void on_scroll(lv_event_t *e) { (void)e; show_more(); }
+static void on_scroll(lv_event_t *e) { show_more(lv_event_get_user_data(e)); }
 
 static void lists_to_top(bool glide) {
-    lv_obj_scroll_to_y(events_v, 0, glide ? LV_ANIM_ON : LV_ANIM_OFF);
-    lv_obj_scroll_to_y(reminders_v, 0, glide ? LV_ANIM_ON : LV_ANIM_OFF);
+    EACH_LIST(l) lv_obj_scroll_to_y((*l)->v, 0, glide ? LV_ANIM_ON : LV_ANIM_OFF);
 }
 
-// True while a finger or a glide moves something, so the caller can draw more often
+// Day number of the first of a month; m may be outside 0 to 11
+static int64_t month_start(int y, int m) {
+    y += m / 12; m %= 12;
+    if (m < 0) { m += 12; y--; }
+    y -= m < 2;                                  // count years from March, so leap days come last
+    int64_t era = y / 400, yoe = y - era * 400, doy = (153 * ((m + 10) % 12) + 2) / 5;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+static void draw_month(void) {
+    time_t t = (time_t)(today * 86400);
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    int64_t first = month_start(tm.tm_year + 1900, tm.tm_mon + month_off);
+    int64_t after = month_start(tm.tm_year + 1900, tm.tm_mon + month_off + 1);
+    int64_t d = first - (first + 3) % 7;         // the Monday on or before the first
+    t = (time_t)(first * 86400);
+    gmtime_r(&t, &tm);
+    lv_label_set_text_fmt(month_l, "%s %d", MONTHS[tm.tm_mon], tm.tm_year + 1900);
+    show(today_dot, false);
+    for (int i = 0; i < 8; i++) show(busy_dot[i], false);
+    for (int i = 0; i < 42; i++, d++) {
+        bool in = d >= first && d < after;
+        int x = MARGIN + i % 7 * 107, y = 63 + i / 7 * 46;
+        t = (time_t)(d * 86400);
+        gmtime_r(&t, &tm);
+        lv_label_set_text_fmt(cell[i], "%d", tm.tm_mday);
+        bool dot = in && d >= today && d < today + 8 && busy >> (d - today) & 1;
+        lv_obj_set_y(cell[i], y - (dot ? 8 : 3));
+        lv_obj_set_style_text_color(cell[i], lv_color_hex(!in ? FAINT : d == today ? BG : WHITE), 0);
+        if (in && d == today) { lv_obj_set_pos(today_dot, x + 32, y); show(today_dot, true); }
+        if (dot) {
+            lv_obj_t *o = busy_dot[d - today];
+            lv_obj_set_pos(o, x + 51, y + 34);
+            lv_obj_set_style_bg_color(o, lv_color_hex(d == today ? BG : SOFT), 0);
+            show(o, true);
+        }
+    }
+}
+
+static void slide(void *o, int32_t x) { lv_obj_set_x(o, x); }
+
+// Ends any slide: the current page in place, the others out of sight
+static void settle(void) {
+    for (int i = 0; i < PAGES; i++) {
+        lv_anim_delete(pages[i], slide);
+        lv_obj_set_x(pages[i], 0);
+        show(pages[i], i == page);
+        lv_obj_set_style_bg_color(page_dots[i], lv_color_hex(i == page ? WHITE : RULE), 0);
+    }
+}
+static void slid(lv_anim_t *a) { (void)a; settle(); }
+
+// The new page slides over the old one: from the right with side 1, from the left with -1, 0 = at once
+static void go(int to, int side) {
+    settle();
+    if (to == page) return;
+    lv_obj_t *old = pages[page];
+    page = to;
+    settle();
+    if (!side) return;
+    show(old, true);
+    lv_obj_move_foreground(pages[to]);
+    lv_obj_set_x(pages[to], side * 800);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, pages[to]);
+    lv_anim_set_exec_cb(&a, slide);
+    lv_anim_set_values(&a, side * 800, 0);
+    lv_anim_set_duration(&a, SLIDE_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_completed_cb(&a, slid);
+    lv_anim_start(&a);
+}
+
+static void go_home(bool glide) {
+    go(HOME, !glide ? 0 : page < HOME ? 1 : -1);
+    lists_to_top(glide);
+    if (month_off) { month_off = 0; draw_month(); }
+}
+
+static void on_swipe(lv_event_t *e) {
+    (void)e;
+    if (!open_now) return;
+    lv_indev_t *in = lv_indev_active();
+    lv_dir_t dir = lv_indev_get_gesture_dir(in);
+    if (dir == LV_DIR_LEFT) go((page + 1) % PAGES, 1);
+    else if (dir == LV_DIR_RIGHT) go((page + PAGES - 1) % PAGES, -1);
+    else if (page == MONTH) { month_off += dir == LV_DIR_TOP ? 1 : -1; draw_month(); }
+    else return;
+    lv_indev_wait_release(in);                   // one swipe, one step
+}
+
+// True while a finger, a list or a page moves, so the caller can draw more often
 bool ui_touch(void) {
     uint32_t idle = lv_display_get_inactive_time(NULL);
     static bool moved;
-    if (idle < BACK_TO_TOP_MS) moved = true;
-    else if (moved) { moved = false; lists_to_top(true); return true; }
-    return idle < 1000 || lv_obj_is_scrolling(events_v) || lv_obj_is_scrolling(reminders_v);
+    if (idle < BACK_MS) moved = true;
+    else if (moved) { moved = false; go_home(open_now); return true; }
+    if (pulsing && page != HOME && idle > 3000) go_home(true);       // the 5 minute heads-up is on the normal page
+    return idle < 1000 || lv_anim_count_running();
 }
 
 void ui_init(void) {
@@ -151,22 +285,57 @@ void ui_init(void) {
     date_l = label(day_scr, &font_body, SOFT, 260, 61, 280, LV_TEXT_ALIGN_CENTER);
     prayer_l = label(day_scr, &font_title, WHITE, 530, 18, 245, LV_TEXT_ALIGN_RIGHT);
     prayer2_l = label(day_scr, &font_small, SOFT, 530, 65, 245, LV_TEXT_ALIGN_RIGHT);
-    band = box(day_scr, 0, 108, 800, 92, BAND);
+    stage = box(day_scr, 0, TOP_H, 800, 480 - TOP_H, BG);
+    for (int i = 0; i < PAGES; i++) pages[i] = box(stage, 0, 0, 800, 480 - TOP_H, BG);
+    lv_obj_t *home = pages[HOME];
+    band = box(home, 0, 0, 800, 92, BAND);
     lead_l = label(band, &font_small, SOFT, MARGIN, 3, 600, LV_TEXT_ALIGN_LEFT);
     next_l = label(band, &font_title, WHITE, MARGIN, 29, 610, LV_TEXT_ALIGN_LEFT);
     next_time_l = label(band, &font_title, WHITE, 650, 29, 125, LV_TEXT_ALIGN_RIGHT);
-    rule = box(day_scr, 399, 220, 2, 205, RULE);
-    events_v = list(0, 392);
-    reminders_v = list(401, 399);
-    for (int i = 0; i < MAX_EVENTS; i++) make_row(&left[i], events_v, i, MARGIN, 355, false);
-    for (int i = 0; i < MAX_REMINDERS; i++) make_row(&right[i], reminders_v, i, 19, 355, true);
-    lv_obj_add_event_cb(reminders_v, on_scroll, LV_EVENT_SCROLL, NULL);
-    no_events_l = label(day_scr, &font_body, SOFT, MARGIN, 214, 355, LV_TEXT_ALIGN_LEFT);
-    no_rem_l = label(day_scr, &font_body, SOFT, 420, 214, 355, LV_TEXT_ALIGN_LEFT);
+    rule = box(home, 399, 112, 2, 205, RULE);
+    list(&left, home, 0, 102, 392);
+    list(&right, home, 401, 102, 399);
+    list(&agenda, pages[AGENDA], 0, 38, 800);
+    list(&todo, pages[TODO], 0, 38, 800);
+    for (int i = 0; i < ITEMS; i++) {
+        make_row(&left, i, MARGIN, 355, false);
+        make_row(&right, i, 19, 355, true);
+        make_wide_row(&agenda, i, false);
+        make_wide_row(&todo, i, true);
+    }
+    lv_label_set_text(label(pages[AGENDA], &font_small, SOFT, MARGIN, 5, 300, LV_TEXT_ALIGN_LEFT), "Calendar");
+    lv_label_set_text(label(pages[TODO], &font_small, SOFT, MARGIN, 5, 300, LV_TEXT_ALIGN_LEFT), "To do");
+    no_agenda_l = label(pages[AGENDA], &font_body, SOFT, MARGIN, 48, 700, LV_TEXT_ALIGN_LEFT);
+    no_todo_l = label(pages[TODO], &font_body, SOFT, MARGIN, 48, 700, LV_TEXT_ALIGN_LEFT);
+    agenda_lead = label(pages[AGENDA], &font_small, SOFT, 630, 5, 145, LV_TEXT_ALIGN_RIGHT);
+    lv_label_set_text(no_agenda_l, "Nothing this week");
+    lv_label_set_text(no_todo_l, "No reminders");
+    todo.more = label(pages[TODO], &font_small, SOFT, 540, 5, 235, LV_TEXT_ALIGN_RIGHT);
+
+    lv_obj_t *mo = pages[MONTH];
+    month_l = label(mo, &font_body, WHITE, MARGIN, 0, 400, LV_TEXT_ALIGN_LEFT);
+    static const char *const WEEK[] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
+    for (int i = 0; i < 7; i++) lv_label_set_text(label(mo, &font_small, SOFT, MARGIN + i * 107, 34, 107, LV_TEXT_ALIGN_CENTER), WEEK[i]);
+    today_dot = box(mo, 0, 0, 43, 43, WHITE);
+    lv_obj_set_style_radius(today_dot, LV_RADIUS_CIRCLE, 0);
+    for (int i = 0; i < 42; i++) cell[i] = label(mo, &font_body, WHITE, MARGIN + i % 7 * 107, 0, 107, LV_TEXT_ALIGN_CENTER);
+    for (int i = 0; i < 8; i++) {
+        busy_dot[i] = box(mo, 0, 0, 6, 6, SOFT);
+        lv_obj_set_style_radius(busy_dot[i], LV_RADIUS_CIRCLE, 0);
+    }
+    no_events_l = label(home, &font_body, SOFT, MARGIN, 106, 355, LV_TEXT_ALIGN_LEFT);
+    no_rem_l = label(home, &font_body, SOFT, 420, 106, 355, LV_TEXT_ALIGN_LEFT);
     lv_label_set_text(no_events_l, "Nothing else this week");
     lv_label_set_text(no_rem_l, "No reminders");
-    foot_l = label(day_scr, &font_small, SOFT, MARGIN, 441, 500, LV_TEXT_ALIGN_LEFT);
-    more_l = label(day_scr, &font_small, SOFT, 540, 441, 235, LV_TEXT_ALIGN_RIGHT);
+    foot_l = label(home, &font_small, SOFT, MARGIN, 333, 500, LV_TEXT_ALIGN_LEFT);
+    right.more = label(home, &font_small, SOFT, 540, 333, 235, LV_TEXT_ALIGN_RIGHT);
+    EACH_LIST(l) lv_obj_add_event_cb((*l)->v, on_scroll, LV_EVENT_SCROLL, *l);
+    for (int i = 0; i < PAGES; i++) {
+        page_dots[i] = box(day_scr, 372 + i * 16, 468, 7, 7, RULE);
+        lv_obj_set_style_radius(page_dots[i], LV_RADIUS_CIRCLE, 0);
+    }
+    settle();
+    lv_obj_add_event_cb(day_scr, on_swipe, LV_EVENT_GESTURE, NULL);
 
     for (int i = 0; i < 5; i++) {
         all_name[i] = label(day_scr, &font_body, DIM, 25 + i * 150, 270, 150, LV_TEXT_ALIGN_CENTER);
@@ -257,19 +426,23 @@ static void show_top(const prayers_t *p, int64_t now) {
 
 static void clear_row(row_t *r) {
     lv_label_set_text(r->title, ""); lv_label_set_text(r->when, "");
+    if (r->note) lv_label_set_text(r->note, "");
     show(r->all, false);
 }
 
 static void clear_private(void) {
-    reminder_count = reminder_total = 0;         // before the scroll, which counts them
+    open_now = false;
+    busy = 0;
+    EACH_LIST(l) (*l)->n = (*l)->total = 0;      // before the scroll, which counts them
     lv_indev_reset(NULL, NULL);                  // a finger still on the glass lets go of the list
-    lists_to_top(false);
-    lv_obj_t *all[] = {next_l, next_time_l, lead_l, foot_l, more_l, pair_code};
+    go_home(false);
+    draw_month();
+    lv_obj_t *all[] = {next_l, next_time_l, lead_l, foot_l, right.more, todo.more, pair_code};
     for (size_t i = 0; i < sizeof all / sizeof *all; i++) lv_label_set_text(all[i], "");
-    for (int i = 0; i < MAX_EVENTS; i++) clear_row(&left[i]);
-    for (int i = 0; i < MAX_REMINDERS; i++) clear_row(&right[i]);
-    show(events_v, false); show(reminders_v, false);
-    show(no_events_l, false); show(no_rem_l, false); show(rule, false);
+    EACH_LIST(l) { for (int i = 0; i < ITEMS; i++) clear_row(&(*l)->rows[i]); show((*l)->v, false); }
+    for (int i = 0; i < PAGES; i++) show(page_dots[i], false);
+    lv_label_set_text(agenda_lead, "");
+    show(no_events_l, false); show(no_rem_l, false); show(no_agenda_l, false); show(no_todo_l, false); show(rule, false);
     next_start = 0;
     pulse_meeting(0, 0);
 }
@@ -305,23 +478,74 @@ void ui_show_idle(const prayers_t *p, int64_t now, int64_t notice) {
     lv_screen_load(day_scr);
 }
 
-// The last stop shows the last three rows, also when the list just got shorter
-static void fit_list(lv_obj_t *v, row_t *rows, int n) {
-    int last = LV_MAX(n - SEEN, 0);
-    for (int i = 0; i < n; i++) {
-        if (i <= last) lv_obj_add_flag(rows[i].all, LV_OBJ_FLAG_SNAPPABLE); else lv_obj_remove_flag(rows[i].all, LV_OBJ_FLAG_SNAPPABLE);
+// Shows the first n rows. The last stop shows a full window, also when the list just got shorter.
+static void fit_list(list_t *l, int n, int total) {
+    int last = LV_MAX(n - l->seen, 0);
+    l->n = n;
+    l->total = total;
+    for (int i = 0; i < ITEMS; i++) {
+        lv_obj_t *o = l->rows[i].all;
+        if (i >= n) { clear_row(&l->rows[i]); continue; }
+        show(o, true);
+        if (i <= last) lv_obj_add_flag(o, LV_OBJ_FLAG_SNAPPABLE); else lv_obj_remove_flag(o, LV_OBJ_FLAG_SNAPPABLE);
     }
-    if (lv_obj_get_scroll_y(v) > last * ROW_H) {
+    lv_obj_update_layout(l->v);
+    if (lv_obj_get_scroll_y(l->v) > last * l->row_h) {
         lv_indev_reset(NULL, NULL);
-        lv_obj_scroll_to_y(v, last * ROW_H, LV_ANIM_OFF);
+        lv_obj_scroll_to_y(l->v, last * l->row_h, LV_ANIM_OFF);
     }
-    lv_obj_invalidate(v);        // rows redraw themselves, the scroll bar beside them does not
+    lv_obj_invalidate(l->v);     // rows redraw themselves, the scroll bar beside them does not
+    show_more(l);
+}
+
+// The calendar page: every meeting in order, with the one from the band highlighted
+static void fill_agenda(const day_t *d, int64_t now, int pick, const char *lead, uint32_t lead_color) {
+    int n = 0;
+    int64_t last_day = -1;
+    for (int i = 0; i < d->event_count; i++) {
+        const event_t *e = &d->events[i];
+        if (e->end <= now) continue;
+        row_t *r = &agenda.rows[n++];
+        char a[48], from[8], to[8];
+        int64_t day = LV_MAX(day_of(e->start), day_of(now));
+        day_name(a, sizeof a, day * 86400, now);
+        lv_label_set_text(r->when, day == last_day ? "" : a);
+        last_day = day;
+        hhmm(from, sizeof from, e->start);
+        hhmm(to, sizeof to, e->end);
+        bool starts = day_of(e->start) == day, ends = day_of(e->end) == day;
+        if (e->all_day || (!starts && !ends)) snprintf(a, sizeof a, "All day");
+        else if (starts && ends) snprintf(a, sizeof a, "%s – %s", from, to);
+        else snprintf(a, sizeof a, starts ? "From %s" : "Until %s", starts ? from : to);
+        lv_label_set_text(r->note, a);
+        lv_label_set_text(r->title, e->title);
+        lv_obj_set_width(r->title, i == pick ? 310 : 465);
+        lv_obj_set_style_bg_opa(r->all, i == pick ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        if (i == pick) {
+            lv_obj_set_parent(agenda_lead, r->all);
+            lv_label_set_text(agenda_lead, lead);
+            lv_obj_set_style_text_color(agenda_lead, lv_color_hex(lead_color), 0);
+        }
+    }
+    show(agenda_lead, pick >= 0);
+    fit_list(&agenda, n, n);
+    show(no_agenda_l, n == 0);
+    today = day_of(now);
+    busy = 0;
+    for (int i = 0; i < d->event_count; i++) for (int k = 0; k < 8; k++) {
+        const event_t *e = &d->events[i];
+        if (e->start < (today + k + 1) * 86400 && LV_MAX(e->end, e->start + 1) > (today + k) * 86400) busy |= 1 << k;
+    }
+    draw_month();
 }
 
 void ui_show_day(const day_t *d, const prayers_t *p, int64_t now) {
     char a[96], b[48];
     show_top(p, now);
-    show(band, true); show(rule, true); show(events_v, true); show(reminders_v, true);
+    show(band, true); show(rule, true);
+    EACH_LIST(l) show((*l)->v, true);
+    for (int i = 0; i < PAGES; i++) show(page_dots[i], true);
+    open_now = true;
     for (int i = 0; i < 5; i++) { show(all_name[i], false); show(all_time[i], false); }
 
     // The band shows the next meeting to start today, or the one running now if nothing else follows
@@ -356,6 +580,9 @@ void ui_show_day(const day_t *d, const prayers_t *p, int64_t now) {
         lv_obj_set_style_text_color(lead_l, lv_color_hex(SOFT), 0);
     }
 
+    bool soon = next_start && next_start - minute <= 300;
+    fill_agenda(d, now, pick, pick >= 0 && pick == running ? "Now" : lv_label_get_text(lead_l), soon ? WARM : SOFT);
+
     int row = 0;
     for (int i = 0; i < d->event_count && row < MAX_EVENTS; i++) {
         const event_t *e = &d->events[i];
@@ -365,40 +592,36 @@ void ui_show_day(const day_t *d, const prayers_t *p, int64_t now) {
         if (e->all_day) snprintf(a, sizeof a, "%s, all day", b);
         else if (now_on) { hhmm(b, sizeof b, e->end); snprintf(a, sizeof a, "Now, until %s", b); }
         else { char t[8]; hhmm(t, sizeof t, e->start); snprintf(a, sizeof a, "%s, %s", b, t); }
-        lv_label_set_text(left[row].title, e->title);
-        lv_label_set_text(left[row].when, a);
+        lv_label_set_text(left.rows[row].title, e->title);
+        lv_label_set_text(left.rows[row].when, a);
         row++;
     }
     show(no_events_l, row == 0);
-    for (int i = 0; i < MAX_EVENTS; i++) if (i < row) show(left[i].all, true); else clear_row(&left[i]);
+    fit_list(&left, row, row);
 
-    for (int i = 0; i < MAX_REMINDERS; i++) {
-        row_t *r = &right[i];
-        bool on = i < d->reminder_count;
-        if (!on) { clear_row(r); continue; }
-        show(r->all, true);
-        show(r->flap, d->reminders[i].is_mail);
+    for (int i = 0; i < d->reminder_count; i++) {
         const reminder_t *t = &d->reminders[i];
         bool late = t->due && day_of(t->due) < day_of(now);
         if (late) snprintf(b, sizeof b, "Overdue");
         else if (t->due) day_name(b, sizeof b, t->due, now);
         else snprintf(b, sizeof b, "No date");
-        lv_label_set_text(r->title, t->title);
-        lv_label_set_text_fmt(r->when, t->is_mail ? "%s, email" : "%s", b);
-        lv_obj_set_style_text_color(r->when, lv_color_hex(late ? WARM : SOFT), 0);
+        row_t *both[] = {&right.rows[i], &todo.rows[i]};
+        for (int k = 0; k < 2; k++) {
+            row_t *r = both[k];
+            lv_label_set_text(r->title, t->title);
+            lv_label_set_text_fmt(r->when, t->is_mail ? "%s, email" : "%s", b);
+            lv_obj_set_style_text_color(r->when, lv_color_hex(late ? WARM : SOFT), 0);
+            show(r->flap, t->is_mail);
+        }
     }
-    show(no_rem_l, d->reminder_count == 0);
+    fit_list(&right, d->reminder_count, d->reminder_total);
+    fit_list(&todo, d->reminder_count, d->reminder_total);
+    show(no_rem_l, d->reminder_count == 0); show(no_todo_l, d->reminder_count == 0);
 
     hhmm(b, sizeof b, d->updated);
     if (d->note[0]) lv_label_set_text_fmt(foot_l, "%s (last read %s)", d->note, b);
     else lv_label_set_text_fmt(foot_l, "Updated %s", b);
     lv_obj_set_style_text_color(foot_l, lv_color_hex(d->note[0] ? WARM : SOFT), 0);
-    reminder_count = d->reminder_count;
-    reminder_total = d->reminder_total;
-    lv_obj_update_layout(day_scr);
-    fit_list(events_v, left, row);
-    fit_list(reminders_v, right, reminder_count);
-    show_more();
     lv_screen_load(day_scr);
 }
 

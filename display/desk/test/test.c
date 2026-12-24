@@ -44,6 +44,13 @@ static void press(int x, int y0, int y1) {
     run(200);                    // held still, so it does not fly on
 }
 static void swipe(int x, int y0, int y1) { press(x, y0, y1); touching = false; run(1500); }
+static void flick(int x0, int x1, int y) {               // a quick sideways swipe
+    touching = true;
+    for (int i = 0; i <= 6; i++) { finger.x = x0 + (x1 - x0) * i / 6; finger.y = y; run(20); }
+    touching = false; run(600); lv_refr_now(NULL);
+}
+#define RIGHT(y) flick(250, 550, y)
+#define LEFT(y) flick(550, 250, y)
 static uint32_t area(int x0, int x1, int y0, int y1) {   // a fingerprint of part of the screen
     uint32_t h = 2166136261u;
     for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) h = (h ^ fb[y * 800 + x]) * 16777619u;
@@ -279,6 +286,54 @@ int main(int argc, char **argv) {
     press(600, 330, 250); press(200, 400, 250); touching = false; run(30000); lv_refr_now(NULL);
     assert(area(0, 800, 0, 480) == locked);
     day_at(NOW); run(100); shot("screen-s6.ppm"); assert(EVENTS == ev0 && TASKS == ta0 && MORE == mo0);
+    // Four pages in a ring: month, calendar, normal, to do
+    #define BODY area(0, 800, 108, 480)
+    uint32_t pg[4]; pg[2] = BODY;
+    RIGHT(300); pg[1] = BODY; shot("screen-g1.ppm");
+    RIGHT(300); pg[0] = BODY; shot("screen-g0.ppm");
+    RIGHT(300); pg[3] = BODY; shot("screen-g3.ppm");                  // past the first page: round to the last
+    for (int i = 0; i < 4; i++) for (int k = 0; k < i; k++) assert(pg[i] != pg[k]);
+    RIGHT(300); assert(BODY == pg[2]);
+    LEFT(150); assert(BODY == pg[3]);                                 // over the meeting band too
+    LEFT(300); assert(BODY == pg[0]);
+    LEFT(440); assert(BODY == pg[1]);
+    LEFT(300); assert(BODY == pg[2] && TOP == top);
+    for (int i = 0; i < 9; i++) LEFT(300);
+    assert(BODY == pg[3]);
+    // The full pages scroll by whole rows to a full last window, and a sideways swipe leaves the lists alone
+    swipe(400, 400, 400 - 104); uint32_t sc = BODY; assert(sc != pg[3]); shot("screen-g4.ppm");
+    for (int i = 0; i < 4; i++) swipe(400, 420, 200);
+    shot("screen-g5.ppm"); assert(drawn(62, 500, 408, 450));
+    run(21000); lv_refr_now(NULL); assert(BODY == pg[2]);             // left alone: the normal page, at the top
+    LEFT(300); assert(BODY == pg[3]);
+    RIGHT(300); assert(BODY == pg[2]);
+    // Months: up for the next, down for the last, and always this month on coming back
+    RIGHT(300); RIGHT(300); assert(BODY == pg[0]);
+    swipe(400, 400, 300); shot("screen-g6.ppm"); assert(BODY != pg[0]);
+    swipe(400, 300, 400); assert(BODY == pg[0]);
+    for (int i = 0; i < 34; i++) swipe(400, 300, 400);                // back to February 2024, a leap year
+    shot("screen-g7.ppm");
+    run(21000); lv_refr_now(NULL); assert(BODY == pg[2]);
+    RIGHT(300); RIGHT(300); assert(BODY == pg[0]);
+    // Locked on another page, and halfway through a slide: nothing private, swipes dead, normal page afterwards
+    idle_at(NOW, 0); lv_refr_now(NULL); assert(area(0, 800, 0, 480) == locked);
+    RIGHT(300); LEFT(300); swipe(400, 400, 300); assert(area(0, 800, 0, 480) == locked);
+    day_at(NOW); run(100); assert(BODY == pg[2]);
+    touching = true; for (int i = 0; i <= 6; i++) { finger.x = 250 + 50 * i; finger.y = 300; run(20); }
+    idle_at(NOW, 0); lv_refr_now(NULL); assert(area(0, 800, 0, 480) == locked);
+    touching = false; run(1000); lv_refr_now(NULL); assert(area(0, 800, 0, 480) == locked);
+    day_at(NOW); run(100); assert(BODY == pg[2]);
+    // A new minute keeps the page; the 5 minute heads-up brings back the normal one once the finger rests
+    RIGHT(300); day_at(NOW + 60); run(100); lv_refr_now(NULL); assert(BODY != pg[2] && drawn(310, 600, 200, 240)); shot("screen-g8.ppm");
+    int64_t s1 = NOW + 3600; day_at(s1 - 300); ui_pulse(s1 - 299, ms); run(4000); lv_refr_now(NULL);
+    assert(drawn(25, 300, 145, 190) && !drawn(150, 300, 420, 465)); ui_pulse(s1 - 100, ms); shot("screen-g9.ppm");
+    // An empty week
+    m.day.event_count = m.day.reminder_count = m.day.reminder_total = 0; day_at(NOW); run(25000);
+    RIGHT(300); shot("screen-ga.ppm"); LEFT(300); LEFT(300); shot("screen-gb.ppm"); LEFT(300); LEFT(300); LEFT(300);
+    // The sample week: all-day and long names, Arabic too
+    sample(); assert(send(text, 180, 1)); day_at(NOW); run(25000);
+    RIGHT(300); shot("screen-gc.ppm"); RIGHT(300); shot("screen-gd.ppm"); RIGHT(300); shot("screen-ge.ppm");
+    idle_at(NOW, 0);
     lv_mem_monitor_t mem; lv_mem_monitor(&mem);
     printf("drawing memory used at most: %u KB (pointers here are twice the chip's)\n", (unsigned)(mem.max_used / 1024));
     sample(); assert(send(text, 180, 1)); day_at(start - 299);

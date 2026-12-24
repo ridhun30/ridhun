@@ -28,10 +28,17 @@ Never for all-day events, and never by name while the PC is locked.
 
 ## Touch
 
-Swipe up or down on the left for the calendar, on the right for the reminders. Each side moves on its
-own and stops on whole rows, up to 12 items each. The thin bar shows there is more. After 20 seconds
-without a touch both return to the top. Still view only: a touch never changes anything in Outlook,
-and while the PC is locked it does nothing. If the touch chip fails, the rest goes on without it.
+Four pages in a ring: month, calendar, normal, to do. Swipe sideways to change page; past either end it
+goes round to the other. The four dots at the bottom show where you are.
+
+- **Normal:** swipe up or down on the left for the calendar, on the right for the reminders.
+- **Calendar, to do:** six rows at a time, up to 12 items each. Swipe up or down for the rest.
+- **Month:** swipe up for the next month, down for the last. Weeks start on Monday. A dot marks a day with
+  something on the calendar, for the seven days ahead that the PC sends (12 events at most).
+
+After 20 seconds without a touch it returns to the normal page, lists at the top. The heads-up before a
+meeting also brings it back. Still view only: a touch never changes anything in Outlook, and while the PC
+is locked it does nothing. If the touch chip fails, the rest goes on without it.
 
 ## When the PC is locked, off or away
 
