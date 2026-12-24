@@ -89,6 +89,7 @@ void app_main(void) {
                 if (shown != DAY) board_light(true);
                 shown = DAY;
             }
+            ui_pulse(now, t);
         } else if (show_code || (!link_paired() && t - started > 1500)) {
             int want = show_code ? CODE : PAIRING;
             if (shown != want) {

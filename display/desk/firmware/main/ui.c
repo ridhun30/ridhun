@@ -11,17 +11,24 @@ LV_FONT_DECLARE(font_small)
 
 #define BG 0x101214
 #define BAND 0x2A2E32
+#define BAND_BRIGHT 0x6A727A
 #define RULE 0x4A5056
 #define WHITE 0xF3F4F5
 #define SOFT 0xAEB4BA
 #define WARM 0xFFA071
 #define ROWS 3
 #define MARGIN 25
+// The gentle heads-up: starts 5 minutes before a meeting, one slow pulse every 2 seconds, for 20 seconds
+#define PULSE_BEFORE_S 300
+#define PULSE_FOR_S 20
+#define PULSE_MS 2000
 
 typedef struct { lv_obj_t *title, *when, *box, *flap; } row_t;
 static lv_obj_t *day_scr, *pair_scr, *black_scr, *band, *rule;
 static lv_obj_t *clock_l, *weekday_l, *date_l, *lead_l, *next_l, *next_time_l, *foot_l, *more_l, *no_events_l, *no_rem_l;
 static lv_obj_t *pair_title, *pair_code, *pair_help;
+static int64_t next_start;     // the coming meeting in the band, 0 = none
+static bool pulsing;
 static row_t left[ROWS], right[ROWS];
 
 static const char *DAYS[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
@@ -151,6 +158,7 @@ void ui_show_day(const day_t *d, int64_t now) {
         else if (next < 0 && day_of(e->start) == day_of(now)) next = i;
     }
     int pick = running >= 0 && (next < 0 || d->events[next].start - minute > 600) ? running : next;
+    next_start = pick >= 0 && pick == next ? d->events[pick].start : 0;
     if (pick >= 0) {
         const event_t *e = &d->events[pick];
         int mins = (int)((e->start - minute + 59) / 60);
@@ -213,6 +221,20 @@ void ui_show_day(const day_t *d, int64_t now) {
     lv_screen_load(day_scr);
 }
 
+bool ui_pulse(int64_t now, uint32_t ms) {
+    int64_t left_s = next_start - now;
+    bool on = next_start && left_s <= PULSE_BEFORE_S && left_s > PULSE_BEFORE_S - PULSE_FOR_S;
+    if (!on && !pulsing) return false;
+    static uint32_t began;
+    if (on && !pulsing) began = ms;
+    uint32_t t = (ms - began) % PULSE_MS;
+    // cosine from dark to bright and back, so nothing jumps
+    int level = on ? (32767 - lv_trigo_cos((int16_t)(t * 360 / PULSE_MS))) * 255 / 65534 : 0;
+    lv_obj_set_style_bg_color(band, lv_color_mix(lv_color_hex(BAND_BRIGHT), lv_color_hex(BAND), level), 0);
+    pulsing = on;
+    return on;
+}
+
 void ui_show_pairing(const char *code) {
     lv_label_set_text(pair_title, code ? "Type this code on your PC" : "Ready to pair");
     lv_label_set_text(pair_code, code ? code : "");
@@ -222,6 +244,8 @@ void ui_show_pairing(const char *code) {
 
 // Also empties the labels, so no event name stays behind in memory
 void ui_show_black(void) {
+    next_start = 0;
+    ui_pulse(0, 0);
     lv_obj_t *all[] = {next_l, next_time_l, lead_l, foot_l, more_l, pair_code};
     for (size_t i = 0; i < sizeof all / sizeof *all; i++) lv_label_set_text(all[i], "");
     for (int i = 0; i < ROWS; i++) {

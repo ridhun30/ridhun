@@ -141,7 +141,25 @@ int main(int argc, char **argv) {
     ui_show_day(&m.day, NOW + 9 * 3600); shot("screen-evening.ppm");
     strcpy(m.day.note, "Outlook is closed"); m.day.event_count = m.day.reminder_count = m.day.reminder_total = 0;
     ui_show_day(&m.day, NOW); shot("screen-empty.ppm");
-    ui_show_black(); shot("screen-black.ppm");
+    // The heads-up: from 5:00 to 4:41 before the meeting, never at other times
+    sample(); assert(send(text, 180, 1));
+    int64_t start = m.day.events[0].start;
+    int on = 0;
+    for (int64_t t = start - 900; t < start + 900; t++) {
+        if (t % 60 == 0 || t == start - 900) ui_show_day(&m.day, t);
+        bool p = ui_pulse(t, (uint32_t)(t - start + 900) * 1000);
+        assert(p == (start - t <= 300 && start - t > 280));
+        on += p;
+    }
+    assert(on == 20);
+    ui_show_day(&m.day, start - 299); ui_pulse(start - 299, 5000); shot("screen-pulse0.ppm");
+    uint16_t dark = fb[150 * 800 + 5];
+    ui_pulse(start - 298, 6000); shot("screen-pulse1.ppm");
+    assert(fb[150 * 800 + 5] > dark);
+    ui_pulse(start - 200, 7000); shot("screen-pulse2.ppm");
+    assert(fb[150 * 800 + 5] == dark);
+    ui_pulse(start - 299, 8000); ui_show_black(); assert(!ui_pulse(start - 299, 8100));   // locked: no pulse
+    shot("screen-black.ppm");
     for (int i = 0; i < 800 * 480; i++) assert(fb[i] == 0);
     puts("all display tests passed");
 }

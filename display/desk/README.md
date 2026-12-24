@@ -12,6 +12,11 @@ chip. Nothing has run on the real board or over real Bluetooth yet.
 | `firmware/` | Runs on the display (ESP-IDF 5.5, LVGL 9.3). |
 | `test/` | Tests that need neither the board nor Outlook. |
 
+## Before a meeting
+
+The meeting band brightens and fades slowly for 20 seconds, starting 5 minutes before the meeting.
+Never for all-day events, and never while the display is dark.
+
 ## When the display goes dark
 
 - PC locked: the PC checks about twice a second and tells the display at once.
