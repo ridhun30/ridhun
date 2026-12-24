@@ -29,6 +29,35 @@ static void shot(const char *name) {
     }
     fclose(f);
 }
+// A finger, and time passing with the display's own loop
+static lv_point_t finger;
+static bool touching;
+static void read_finger(lv_indev_t *i, lv_indev_data_t *d) {
+    (void)i;
+    d->point = finger;
+    d->state = touching ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+static void run(int for_ms) { for (int i = 0; i < for_ms; i += 10) { ms += 10; lv_timer_handler(); ui_touch(); } }
+static void press(int x, int y0, int y1) {
+    touching = true;
+    for (int i = 0; i <= 10; i++) { finger.x = x; finger.y = y0 + (y1 - y0) * i / 10; run(40); }
+    run(200);                    // held still, so it does not fly on
+}
+static void swipe(int x, int y0, int y1) { press(x, y0, y1); touching = false; run(1500); }
+static uint32_t area(int x0, int x1, int y0, int y1) {   // a fingerprint of part of the screen
+    uint32_t h = 2166136261u;
+    for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) h = (h ^ fb[y * 800 + x]) * 16777619u;
+    return h;
+}
+static bool drawn(int x0, int x1, int y0, int y1) {       // is any text there?
+    for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) if ((fb[y * 800 + x] >> 5 & 63) > 32) return true;
+    return false;
+}
+#define ROW3(x) drawn(x, x + 330, 355, 420)
+#define TOP area(0, 800, 0, 205)
+#define EVENTS area(0, 392, 210, 423)
+#define TASKS area(401, 800, 210, 423)
+#define MORE area(540, 780, 435, 480)
 static void le(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = v >> 8 * i; }
 static bool word(int kind, uint32_t v, uint32_t t) { uint8_t b[5] = {kind}; le(b + 1, v); return model_message(&m, b, 5, t); }
 static bool blank(uint32_t t) { uint8_t b = MSG_BLANK; return model_message(&m, &b, 1, t); }
@@ -157,6 +186,9 @@ int main(int argc, char **argv) {
     lv_display_set_flush_cb(disp, flush);
     lv_display_set_buffers(disp, buf, NULL, sizeof buf, LV_DISPLAY_RENDER_MODE_PARTIAL);
     ui_init();
+    lv_indev_t *in = lv_indev_create();
+    lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(in, read_finger);
     ui_show_pairing(NULL); shot("screen-pair.ppm");
     ui_show_pairing("482 915"); shot("screen-code.ppm");
     if (argc > 1) {                              // what the PC program really sends
@@ -212,6 +244,44 @@ int main(int argc, char **argv) {
     assert(fb[150 * 800 + 5] > dark);
     ui_pulse(start - 200, 7000); shot("screen-pulse2.ppm");
     assert(fb[150 * 800 + 5] == dark);
+    // Two lists, each moved by its own side only, stopping on whole rows
+    static char full[8192] = "";
+    int at = snprintf(full, sizeof full, "desk1\nU\t%lld\nC\t15\n", (long long)NOW);
+    for (int i = 0; i < 12; i++) at += snprintf(full + at, sizeof full - at, "E\t%lld\t%lld\t-\tEvent %d\n",
+        (long long)NOW + 3600 * (i + 1), (long long)NOW + 3600 * (i + 1) + 1800, i + 1);
+    for (int i = 0; i < 12; i++) at += snprintf(full + at, sizeof full - at, "R\t%lld\t%c\tTask %d\n", mid, i % 3 ? 't' : 'm', i + 1);
+    assert(send(full, 180, 1) && m.day.event_count == 12 && m.day.reminder_count == 12);
+    day_at(NOW); run(30000); shot("screen-s0.ppm");
+    uint32_t top = TOP, ev0 = EVENTS, ta0 = TASKS, mo0 = MORE;
+    swipe(600, 400, 400 - 142); shot("screen-s1.ppm");
+    uint32_t ta2 = TASKS;
+    assert(TOP == top && EVENTS == ev0 && ta2 != ta0 && MORE != mo0);
+    swipe(200, 400, 400 - 100); shot("screen-s2.ppm");
+    assert(TOP == top && EVENTS != ev0 && TASKS == ta2);
+    day_at(NOW + 5); run(100); assert(TASKS == ta2);                  // a refresh keeps the place
+    run(16000); assert(TASKS == ta2);                                 // not yet back
+    run(4000); lv_refr_now(NULL); assert(EVENTS == ev0 && TASKS == ta0 && MORE == mo0);   // 20 seconds: back to the top
+    for (int i = 0; i < 12; i++) { swipe(600, 410, 220); swipe(200, 410, 220); }
+    shot("screen-s3.ppm");                                           // the ends of both lists
+    assert(ROW3(25) && ROW3(454));                                    // full, not just the last row
+    uint32_t evz = EVENTS, taz = TASKS;
+    swipe(600, 410, 220); swipe(200, 410, 220); assert(EVENTS == evz && TASKS == taz);
+    m.day.reminder_count = 4; m.day.reminder_total = 4; m.day.event_count = 2;            // both lists get shorter
+    day_at(NOW); run(1000); shot("screen-s4.ppm");
+    assert(drawn(25, 355, 214, 280) && ROW3(454));
+    uint32_t ev1 = EVENTS;
+    swipe(200, 410, 220); swipe(400, 150, 50); assert(TOP == top && EVENTS == ev1);   // nothing to scroll there
+    // Locked while a finger drags a scrolled list: gone, the finger does nothing, and unlocking starts at the top
+    assert(send(full, 180, 1)); day_at(NOW); run(30000);
+    swipe(600, 410, 220); press(600, 400, 330);
+    idle_at(NOW, 0); shot("screen-s5.ppm");
+    uint32_t locked = area(0, 800, 0, 480);
+    press(600, 330, 250); press(200, 400, 250); touching = false; run(30000); lv_refr_now(NULL);
+    assert(area(0, 800, 0, 480) == locked);
+    day_at(NOW); run(100); shot("screen-s6.ppm"); assert(EVENTS == ev0 && TASKS == ta0 && MORE == mo0);
+    lv_mem_monitor_t mem; lv_mem_monitor(&mem);
+    printf("drawing memory used at most: %u KB (pointers here are twice the chip's)\n", (unsigned)(mem.max_used / 1024));
+    sample(); assert(send(text, 180, 1)); day_at(start - 299);
     ui_pulse(start - 299, 8000); ui_show_black(); assert(!ui_pulse(start - 299, 8100));   // locked: no pulse
     shot("screen-black.ppm");
     for (int i = 0; i < 800 * 480; i++) assert(fb[i] == 0);

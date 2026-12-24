@@ -26,6 +26,13 @@ for 20 seconds at 15 and at 5 minutes left. The end is the next prayer, or sunri
 The meeting band brightens and fades slowly for 20 seconds, starting 5 minutes before the meeting.
 Never for all-day events, and never by name while the PC is locked.
 
+## Touch
+
+Swipe up or down on the left for the calendar, on the right for the reminders. Each side moves on its
+own and stops on whole rows, up to 12 items each. The thin bar shows there is more. After 20 seconds
+without a touch both return to the top. Still view only: a touch never changes anything in Outlook,
+and while the PC is locked it does nothing. If the touch chip fails, the rest goes on without it.
+
 ## When the PC is locked, off or away
 
 - The clock, the date and the prayer times stay on. Events and reminders go.

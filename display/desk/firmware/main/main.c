@@ -136,7 +136,7 @@ void app_main(void) {
             lv_refr_now(NULL);
             shown = BLACK;
         }
-        lv_timer_handler();
-        vTaskDelay(pdMS_TO_TICKS(50));
+        lv_timer_handler();                      // reads the touch and moves the lists
+        vTaskDelay(pdMS_TO_TICKS(ui_touch() && has ? 10 : 50));
     }
 }
